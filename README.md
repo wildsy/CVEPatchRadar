@@ -26,8 +26,6 @@
 ### Launch Preview
 ![CVEPatchRadar Demo Preview](docs/screenshots/demo.gif)
 
-*(Full 1080p audio-mixed launch video at [`brag-output/brag.mp4`](brag-output/brag.mp4) with poster [`brag-output/brag.jpg`](brag-output/brag.jpg).)*
-
 ### Overview Dashboard
 Live multi-vendor KPIs, CISA KEV & SLA posture, Patch Tuesday / Oracle CPU countdowns, vendor distribution, and 8-week publication trend.
 

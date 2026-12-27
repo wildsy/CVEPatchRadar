@@ -10,4 +10,11 @@ data
 npm-debug.log*
 next-env.d.ts
 .vercel
-brag-output/work/
+brag-output/
+assets/
+docs/editable/
+docs/superpowers/
+docs/screenshots/settings.png
+public/brand/avatar-dark.png
+public/brand/og-light.png
+public/.gitkeep

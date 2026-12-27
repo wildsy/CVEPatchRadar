@@ -70,8 +70,8 @@ Every sync run (or admin trigger) computes the latest Microsoft Patch Tuesday cy
 |---|---|---|
 | **Windows MSRC CVRF v3.0** | Windows Server 2016–2025, OOB, `.NET`, IIS, SQL Server | Captures real `RevisionHistory` CVE dates + Microsoft Support KB publish dates & `Out-of-band` tags |
 | **Red Hat Security Data API** | `RHSA` / `RHBA` / `RHEA` errata | Includes direct KEV & kernel CVE lookup |
-| **Oracle Linux OVAL / ELSA** | OL 7/8/9, UEK 6/7/8 | Uses `com.oracle.elsa-<year>.xml.bz2` via `bzip2` in GitHub Actions / Docker |
-| **Oracle Security Alerts (CSAF)** | Oracle Database CSPU, WebLogic, Java SE, Solaris 11.4 | Official CSAF + Solaris RSS awareness |
+| **Oracle Linux OVAL / ELSA** | OL 7/8/9, UEK 6/7/8 | Uses `com.oracle.elsa-<year>.xml.bz2` (native `bzip2` in Docker/Actions, pure-JS `seek-bzip` fallback on serverless) |
+| **Oracle Security Alerts & Solaris** | Oracle Database CSPU, WebLogic, Java SE, Solaris 11.4 SRU | Official Security Alerts + Solaris Third Party Bulletins (`SRU`, CVEs, CVSS v3.1) |
 | **PostgreSQL Security** | PG 15–18 upstream advisories | Supports EDB Postgres patching awareness |
 | **Debian Security (DSA)** | Debian Linux packages | Lightweight `dsa-long` feed linking to `security-tracker.debian.org` |
 | **CISA KEV** | Known Exploited Vulnerabilities | `cisagov/kev-data` primary with `cisa.gov` fallback |

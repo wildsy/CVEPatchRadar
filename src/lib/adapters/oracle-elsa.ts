@@ -1,9 +1,10 @@
 import { spawn } from "child_process";
+import * as seekBzip from "seek-bzip";
 import { normalizeSeverity, buildTenableLookupUrl } from "@/lib/utils";
 import { extractCvesFromText } from "./tenable";
 import type { RawFetchedAdvisory } from "./msrc";
 
-function decompressBzip2(buf: Buffer): Promise<string> {
+function decompressBzip2Native(buf: Buffer): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn("bzip2", ["-dc"]);
     const chunks: Buffer[] = [];
@@ -22,6 +23,28 @@ function decompressBzip2(buf: Buffer): Promise<string> {
     });
     proc.stdin.end(buf);
   });
+}
+
+function decompressBzip2PureJs(buf: Buffer): string {
+  const mod = seekBzip as unknown as {
+    decode?: (input: Uint8Array | Buffer) => Uint8Array;
+    default?: { decode?: (input: Uint8Array | Buffer) => Uint8Array };
+  };
+  const decodeFn = mod.decode ?? mod.default?.decode;
+  if (typeof decodeFn !== "function") {
+    throw new Error("seek-bzip decode function unavailable");
+  }
+  const out = decodeFn(buf);
+  return Buffer.from(out).toString("utf8");
+}
+
+async function decompressBzip2(buf: Buffer): Promise<string> {
+  try {
+    return await decompressBzip2Native(buf);
+  } catch {
+    // Vercel serverless has no bzip2 binary; fall back to pure-JS seek-bzip (~1.9s on 4MB OVAL).
+    return decompressBzip2PureJs(buf);
+  }
 }
 
 function decodeXml(s: string): string {

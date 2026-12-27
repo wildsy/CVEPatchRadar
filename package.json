@@ -23,6 +23,7 @@
     "react": "19.0.9",
     "react-dom": "19.0.9",
     "recharts": "^2.15.1",
+    "seek-bzip": "^2.0.0",
     "tailwind-merge": "^3.0.1",
     "zod": "^4.6.7"
   },

@@ -12,6 +12,8 @@ import {
 import { safeJsonParse } from "@/lib/utils";
 import { safeErrorMessage } from "@/lib/security";
 
+export const maxDuration = 60;
+
 const SyncRequestSchema = z.object({
   sources: z
     .array(

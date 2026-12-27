@@ -424,7 +424,7 @@ export async function runHybridSync(options?: {
     }
   }
 
-  // 4. Oracle Linux ELSA / OVAL (requires bzip2 CLI — run via GitHub Actions or Docker)
+  // 4. Oracle Linux ELSA / OVAL (native bzip2 CLI when available, pure-JS seek-bzip fallback on serverless)
   if (targets.has("oracle_elsa")) {
     const started = new Date().toISOString();
     const t0 = Date.now();
@@ -438,34 +438,32 @@ export async function runHybridSync(options?: {
         itemsFetched: items.length,
         itemsUpserted: count,
         durationMs: Date.now() - t0,
-        message: `Synced ${count} ELSA advisories from Oracle Linux feed (${windowDays}d window).`,
+        message: `Synced ${count} ELSA advisories from Oracle Linux OVAL (${windowDays}d window).`,
       };
       results.push(res);
       await logSync(res, started);
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
-      const isNoBzip = /ENOENT|bzip2/i.test(rawMsg);
       const res: SyncResultSummary = {
         source: "oracle_elsa",
-        status: isNoBzip ? "skipped" : "error",
+        status: "error",
         itemsFetched: 0,
         itemsUpserted: 0,
         durationMs: Date.now() - t0,
-        message: isNoBzip
-          ? "bzip2 binary unavailable in serverless runtime; use GitHub Actions Sync Feeds workflow."
-          : rawMsg,
+        message: rawMsg,
       };
       results.push(res);
       await logSync(res, started);
     }
   }
 
-  // 5. Oracle Security Alerts (CSAF — Database, WebLogic, Java SE, Solaris 11.4)
+  // 5. Oracle Security Alerts & Solaris 11.4 Bulletins (Database, WebLogic, Java SE, Solaris SRU)
   if (targets.has("oracle_csaf")) {
     const started = new Date().toISOString();
     const t0 = Date.now();
     try {
       const items = await fetchOracleCsafAdvisories(windowDays);
+      const solarisCount = items.filter((i) => i.vendor === "oracle_solaris").length;
       const { upserted: count, newlyAdded } = await upsertAdvisories(items, kevMap);
       alertCandidates.push(...newlyAdded);
       const res: SyncResultSummary = {
@@ -474,7 +472,7 @@ export async function runHybridSync(options?: {
         itemsFetched: items.length,
         itemsUpserted: count,
         durationMs: Date.now() - t0,
-        message: `Synced ${count} Oracle Security Alerts (DB, WebLogic, Java SE, Solaris).`,
+        message: `Synced ${count} Oracle Security Alerts & Solaris SRU records (${solarisCount} Solaris).`,
       };
       results.push(res);
       await logSync(res, started);

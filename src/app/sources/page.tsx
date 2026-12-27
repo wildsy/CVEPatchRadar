@@ -93,7 +93,7 @@ const OS_STACK = [
   },
   {
     name: "Oracle Solaris 11.4",
-    source: "blogs.oracle.com/solaris/rss & MOS",
+    source: "oracle.com/security-alerts (Bulletins) & MOS",
     versions: ["Solaris 11.4"],
     countKey: "solaris" as const,
     href: "/advisories?platform=solaris114",

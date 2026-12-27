@@ -54,7 +54,7 @@ export default function SettingsPage() {
   // Admin-only metadata (zero secret values returned)
   const [webhookConfigured, setWebhookConfigured] = useState(false);
   const [webhookType, setWebhookType] = useState<string | null>(null);
-  const [webhookConfiguredType, setWebhookConfiguredType] = useState<"auto" | "discord" | "slack" | "teams" | "generic">("auto");
+  const [webhookConfiguredType, setWebhookConfiguredType] = useState<"auto" | "discord" | "slack" | "teams" | "telegram" | "generic">("auto");
   const [webhookUrlMasked, setWebhookUrlMasked] = useState<string | null>(null);
   const [webhookSource, setWebhookSource] = useState<"settings" | "env" | null>(null);
   const [webhookUrlInput, setWebhookUrlInput] = useState("");
@@ -499,7 +499,7 @@ export default function SettingsPage() {
         </div>
 
         <p className="text-fg-muted">
-          Paste a Discord, Slack, Microsoft Teams, or generic <code className="font-mono text-fg">https://</code> webhook URL below (stored encrypted with AES-256-GCM in PostgreSQL and always masked after saving). Also supports optional <code className="font-mono text-fg">ALERT_WEBHOOK_URL</code> env var fallback. Alerts are bundled into one lightweight digest per sync run with SSRF protection and a 4s timeout.
+          Paste a Discord, Slack, Microsoft Teams, Telegram (<code className="font-mono text-fg">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage?chat_id=&lt;ID&gt;</code>), or generic <code className="font-mono text-fg">https://</code> webhook URL below (stored encrypted with AES-256-GCM in PostgreSQL and always masked after saving). Also supports optional <code className="font-mono text-fg">ALERT_WEBHOOK_URL</code> env var fallback. Alerts are bundled into one lightweight digest per sync run with SSRF protection and a 4s timeout.
         </p>
 
         {isAdmin && (
@@ -559,12 +559,13 @@ export default function SettingsPage() {
                   value={webhookConfiguredType}
                   onChange={(e) =>
                     setWebhookConfiguredType(
-                      e.target.value as "auto" | "discord" | "slack" | "teams" | "generic"
+                      e.target.value as "auto" | "discord" | "slack" | "teams" | "telegram" | "generic"
                     )
                   }
                   className="input-field"
                 >
                   <option value="auto">Auto-detect</option>
+                  <option value="telegram">Telegram Bot</option>
                   <option value="discord">Discord</option>
                   <option value="slack">Slack</option>
                   <option value="teams">Microsoft Teams</option>

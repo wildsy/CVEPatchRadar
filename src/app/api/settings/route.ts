@@ -45,7 +45,7 @@ const SettingsPatchSchema = z.object({
     .enum(["auto", "gemini", "openai", "anthropic", "openrouter", "custom", "none"])
     .optional(),
   webhookUrl: z.string().trim().max(1024).optional(),
-  webhookType: z.enum(["auto", "discord", "slack", "teams", "generic"]).optional(),
+  webhookType: z.enum(["auto", "discord", "slack", "teams", "telegram", "generic"]).optional(),
   clearWebhook: z.boolean().optional(),
 });
 
@@ -135,6 +135,22 @@ export async function PATCH(request: NextRequest) {
           { error: `Webhook URL rejected: ${check.reason}` },
           { status: 400 }
         );
+      }
+      const isTelegramUrl =
+        parsed.webhookType === "telegram" ||
+        check.url.toLowerCase().includes("api.telegram.org/bot");
+      if (isTelegramUrl) {
+        const parsedUrl = new URL(check.url);
+        const chatId = parsedUrl.searchParams.get("chat_id")?.trim();
+        if (!chatId) {
+          return NextResponse.json(
+            {
+              error:
+                "Telegram URL must include ?chat_id=<YOUR_CHAT_ID> (example: https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=123456789).",
+            },
+            { status: 400 }
+          );
+        }
       }
       await updateAppSetting(WEBHOOK_URL_SETTING_KEY, encryptWebhookUrl(check.url));
     }

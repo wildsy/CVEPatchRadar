@@ -32,7 +32,7 @@ export const DEFAULT_ALERT_EVENTS: AlertEventKey[] = [
   "solaris_sru",
 ];
 
-export type WebhookType = "discord" | "slack" | "teams" | "generic";
+export type WebhookType = "discord" | "slack" | "teams" | "telegram" | "generic";
 export type WebhookTypePreference = "auto" | WebhookType;
 
 function getWebhookEncryptionKey(): Buffer {
@@ -77,10 +77,16 @@ export function decryptWebhookUrl(payload: string | null | undefined): string | 
 export function maskWebhookUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl.trim());
+    const lower = rawUrl.toLowerCase();
+    if (lower.includes("api.telegram.org/bot")) {
+      const chatId = u.searchParams.get("chat_id") || "";
+      const chatTail = chatId.length >= 6 ? chatId.slice(-4) : "";
+      const chatSuffix = chatId ? `?chat_id=••••${chatTail}` : "";
+      return `${u.origin}/bot••••••/sendMessage${chatSuffix}`;
+    }
     const segs = u.pathname.split("/").filter(Boolean);
     const tail = segs.length > 0 ? segs[segs.length - 1] : "";
     const last4 = tail.length >= 8 ? tail.slice(-4) : "";
-    const lower = rawUrl.toLowerCase();
     let prefix = "";
     if (lower.includes("discord.com/api/webhooks") || lower.includes("discordapp.com/api/webhooks")) {
       prefix = "/api/webhooks";
@@ -108,11 +114,13 @@ export function detectWebhookType(url: string, override?: string | null): Webhoo
     configured === "discord" ||
     configured === "slack" ||
     configured === "teams" ||
+    configured === "telegram" ||
     configured === "generic"
   ) {
     return configured;
   }
   const lower = url.toLowerCase();
+  if (lower.includes("api.telegram.org/bot")) return "telegram";
   if (lower.includes("discord.com/api/webhooks") || lower.includes("discordapp.com/api/webhooks")) {
     return "discord";
   }
@@ -144,6 +152,7 @@ export async function resolveWebhookConfig(): Promise<ResolvedWebhookConfig> {
       savedTypeRaw === "discord" ||
       savedTypeRaw === "slack" ||
       savedTypeRaw === "teams" ||
+      savedTypeRaw === "telegram" ||
       savedTypeRaw === "generic"
         ? savedTypeRaw
         : "auto";
@@ -169,6 +178,7 @@ export async function resolveWebhookConfig(): Promise<ResolvedWebhookConfig> {
       envTypeRaw === "discord" ||
       envTypeRaw === "slack" ||
       envTypeRaw === "teams" ||
+      envTypeRaw === "telegram" ||
       envTypeRaw === "generic"
         ? envTypeRaw
         : "auto";
@@ -198,14 +208,41 @@ export async function clearSavedWebhookSettings(): Promise<void> {
   await db.delete(settings).where(eq(settings.key, WEBHOOK_TYPE_SETTING_KEY));
 }
 
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 function buildPayload(
   type: WebhookType,
   title: string,
   lines: string[],
-  meta?: Record<string, unknown>
+  meta?: Record<string, unknown>,
+  rawUrl?: string
 ) {
   const bodyText = [title, ...lines].join("\n").slice(0, 1900);
   switch (type) {
+    case "telegram": {
+      let chatId = "";
+      if (rawUrl) {
+        try {
+          chatId = new URL(rawUrl).searchParams.get("chat_id")?.trim() || "";
+        } catch {
+          chatId = "";
+        }
+      }
+      const htmlLines = lines.map((line) =>
+        escapeHtml(line).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      );
+      const htmlBody = [`<b>${escapeHtml(title)}</b>`, "", ...htmlLines]
+        .join("\n")
+        .slice(0, 3900);
+      return {
+        chat_id: chatId,
+        text: htmlBody,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      };
+    }
     case "discord":
       return {
         username: "CVEPatchRadar",
@@ -275,12 +312,33 @@ export async function sendAlertWebhook(params: {
   }
 
   const type = cfg.type ?? detectWebhookType(check.url);
-  const payload = buildPayload(type, params.title, params.lines, params.meta);
+  if (type === "telegram") {
+    let chatId = "";
+    try {
+      chatId = new URL(check.url).searchParams.get("chat_id")?.trim() || "";
+    } catch {
+      chatId = "";
+    }
+    if (!chatId) {
+      return {
+        sent: false,
+        skipped: true,
+        reason: "Telegram webhook URL must include ?chat_id=<YOUR_CHAT_ID>.",
+      };
+    }
+  }
+  const payload = buildPayload(type, params.title, params.lines, params.meta, check.url);
+  let targetUrl = check.url;
+  if (type === "telegram") {
+    const u = new URL(check.url);
+    u.search = "";
+    targetUrl = u.toString();
+  }
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
   try {
-    const res = await fetch(check.url, {
+    const res = await fetch(targetUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

@@ -1,4 +1,11 @@
+import crypto from "crypto";
+import { eq, inArray } from "drizzle-orm";
+import { getDb } from "@/db";
+import { settings } from "@/db/schema";
 import { assertSafeOutboundUrl } from "./security";
+
+export const WEBHOOK_URL_SETTING_KEY = "alert_webhook_url_enc";
+export const WEBHOOK_TYPE_SETTING_KEY = "alert_webhook_type";
 
 export const ALERT_EVENT_OPTIONS = [
   { key: "patch_tuesday", label: "Patch Tuesday Releases", description: "New monthly MSRC Patch Tuesday cycle rollup" },
@@ -26,13 +33,77 @@ export const DEFAULT_ALERT_EVENTS: AlertEventKey[] = [
 ];
 
 export type WebhookType = "discord" | "slack" | "teams" | "generic";
+export type WebhookTypePreference = "auto" | WebhookType;
+
+function getWebhookEncryptionKey(): Buffer {
+  const dedicated = process.env.TOTP_ENCRYPTION_KEY?.trim();
+  const seed = dedicated || `${process.env.DATABASE_URL || "local"}:cvepatchradar-webhook-v1`;
+  return crypto.createHash("sha256").update(seed).digest();
+}
+
+/** Encrypts a webhook URL at rest using AES-256-GCM (`iv:tag:ciphertext` hex). */
+export function encryptWebhookUrl(rawUrl: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getWebhookEncryptionKey(), iv);
+  const enc = Buffer.concat([cipher.update(rawUrl.trim(), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`;
+}
+
+export function decryptWebhookUrl(payload: string | null | undefined): string | null {
+  if (!payload) return null;
+  const parts = payload.split(":");
+  if (parts.length !== 3) return null;
+  const [ivHex, tagHex, encHex] = parts;
+  if (!ivHex || !tagHex || !encHex) return null;
+  try {
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      getWebhookEncryptionKey(),
+      Buffer.from(ivHex, "hex")
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    const dec = Buffer.concat([
+      decipher.update(Buffer.from(encHex, "hex")),
+      decipher.final(),
+    ]);
+    return dec.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** Masks the secret portion of a webhook URL while preserving host/prefix for identification. */
+export function maskWebhookUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    const segs = u.pathname.split("/").filter(Boolean);
+    const tail = segs.length > 0 ? segs[segs.length - 1] : "";
+    const last4 = tail.length >= 8 ? tail.slice(-4) : "";
+    const lower = rawUrl.toLowerCase();
+    let prefix = "";
+    if (lower.includes("discord.com/api/webhooks") || lower.includes("discordapp.com/api/webhooks")) {
+      prefix = "/api/webhooks";
+    } else if (lower.includes("hooks.slack.com")) {
+      prefix = "/services";
+    } else if (lower.includes("webhook.office.com")) {
+      prefix = "/webhook";
+    } else if (segs.length > 1) {
+      prefix = `/${segs[0]}`;
+    }
+    const queryMask = u.search ? "?••••" : "";
+    return `${u.origin}${prefix}/••••••${last4}${queryMask}`;
+  } catch {
+    return "https://••••••";
+  }
+}
 
 export function isWebhookConfigured(): boolean {
   return Boolean(process.env.ALERT_WEBHOOK_URL?.trim());
 }
 
-export function detectWebhookType(url: string): WebhookType {
-  const configured = process.env.ALERT_WEBHOOK_TYPE?.trim().toLowerCase();
+export function detectWebhookType(url: string, override?: string | null): WebhookType {
+  const configured = (override ?? process.env.ALERT_WEBHOOK_TYPE)?.trim().toLowerCase();
   if (
     configured === "discord" ||
     configured === "slack" ||
@@ -48,6 +119,83 @@ export function detectWebhookType(url: string): WebhookType {
   if (lower.includes("hooks.slack.com")) return "slack";
   if (lower.includes("webhook.office.com") || lower.includes("powerplatform.com")) return "teams";
   return "generic";
+}
+
+export interface ResolvedWebhookConfig {
+  configured: boolean;
+  url: string | null;
+  type: WebhookType | null;
+  configuredType: WebhookTypePreference;
+  maskedUrl: string | null;
+  source: "settings" | "env" | null;
+}
+
+/** Resolves webhook configuration: encrypted DB settings take precedence over env vars. */
+export async function resolveWebhookConfig(): Promise<ResolvedWebhookConfig> {
+  try {
+    const db = await getDb();
+    const rows = await db
+      .select()
+      .from(settings)
+      .where(inArray(settings.key, [WEBHOOK_URL_SETTING_KEY, WEBHOOK_TYPE_SETTING_KEY]));
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    const savedTypeRaw = map.get(WEBHOOK_TYPE_SETTING_KEY)?.trim().toLowerCase();
+    const savedType: WebhookTypePreference =
+      savedTypeRaw === "discord" ||
+      savedTypeRaw === "slack" ||
+      savedTypeRaw === "teams" ||
+      savedTypeRaw === "generic"
+        ? savedTypeRaw
+        : "auto";
+    const dbUrl = decryptWebhookUrl(map.get(WEBHOOK_URL_SETTING_KEY));
+    if (dbUrl) {
+      return {
+        configured: true,
+        url: dbUrl,
+        type: detectWebhookType(dbUrl, savedType === "auto" ? null : savedType),
+        configuredType: savedType,
+        maskedUrl: maskWebhookUrl(dbUrl),
+        source: "settings",
+      };
+    }
+  } catch {
+    // Fall through to env vars if DB lookup fails transiently
+  }
+
+  const envUrl = process.env.ALERT_WEBHOOK_URL?.trim();
+  if (envUrl) {
+    const envTypeRaw = process.env.ALERT_WEBHOOK_TYPE?.trim().toLowerCase();
+    const envType: WebhookTypePreference =
+      envTypeRaw === "discord" ||
+      envTypeRaw === "slack" ||
+      envTypeRaw === "teams" ||
+      envTypeRaw === "generic"
+        ? envTypeRaw
+        : "auto";
+    return {
+      configured: true,
+      url: envUrl,
+      type: detectWebhookType(envUrl, envType === "auto" ? null : envType),
+      configuredType: envType,
+      maskedUrl: maskWebhookUrl(envUrl),
+      source: "env",
+    };
+  }
+
+  return {
+    configured: false,
+    url: null,
+    type: null,
+    configuredType: "auto",
+    maskedUrl: null,
+    source: null,
+  };
+}
+
+export async function clearSavedWebhookSettings(): Promise<void> {
+  const db = await getDb();
+  await db.delete(settings).where(eq(settings.key, WEBHOOK_URL_SETTING_KEY));
+  await db.delete(settings).where(eq(settings.key, WEBHOOK_TYPE_SETTING_KEY));
 }
 
 function buildPayload(
@@ -109,10 +257,12 @@ export async function sendAlertWebhook(params: {
   title: string;
   lines: string[];
   meta?: Record<string, unknown>;
+  resolved?: ResolvedWebhookConfig;
 }): Promise<AlertDigestResult> {
-  const rawUrl = process.env.ALERT_WEBHOOK_URL?.trim();
+  const cfg = params.resolved ?? (await resolveWebhookConfig());
+  const rawUrl = cfg.url?.trim();
   if (!rawUrl) {
-    return { sent: false, skipped: true, reason: "ALERT_WEBHOOK_URL is not configured." };
+    return { sent: false, skipped: true, reason: "Webhook URL is not configured." };
   }
   if (params.lines.length === 0) {
     return { sent: false, skipped: true, reason: "No matching alert events." };
@@ -124,7 +274,7 @@ export async function sendAlertWebhook(params: {
     return { sent: false, skipped: true, reason: check.reason };
   }
 
-  const type = detectWebhookType(check.url);
+  const type = cfg.type ?? detectWebhookType(check.url);
   const payload = buildPayload(type, params.title, params.lines, params.meta);
 
   const ctrl = new AbortController();

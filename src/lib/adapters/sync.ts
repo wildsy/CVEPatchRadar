@@ -21,7 +21,7 @@ import { fetchCveOrgRecords } from "./cveorg";
 import { fetchVulDbEnrichment } from "./vuldb";
 import {
   DEFAULT_ALERT_EVENTS,
-  isWebhookConfigured,
+  resolveWebhookConfig,
   matchAlertLines,
   sendAlertWebhook,
   type AlertCandidate,
@@ -873,7 +873,8 @@ export async function runHybridSync(options?: {
       ? DEFAULT_ALERT_EVENTS
       : []) as AlertEventKey[]
   );
-  if (isWebhookConfigured() && enabledKeys.size > 0 && alertCandidates.length > 0) {
+  const webhookCfg = await resolveWebhookConfig();
+  if (webhookCfg.configured && enabledKeys.size > 0 && alertCandidates.length > 0) {
     const started = new Date().toISOString();
     const t0 = Date.now();
     const lines = matchAlertLines(alertCandidates, enabledKeys);
@@ -882,6 +883,7 @@ export async function runHybridSync(options?: {
         title: `CVEPatchRadar Digest — ${new Date().toISOString().slice(0, 10)}`,
         lines,
         meta: { candidateCount: alertCandidates.length },
+        resolved: webhookCfg,
       });
       const res: SyncResultSummary = {
         source: "alerts",

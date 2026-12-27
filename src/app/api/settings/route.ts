@@ -7,12 +7,15 @@ import {
   isPublicReadOnlyMode,
   requireAuthenticated,
 } from "@/lib/auth";
-import { safeErrorMessage } from "@/lib/security";
+import { assertSafeOutboundUrl, safeErrorMessage } from "@/lib/security";
 import {
   ALERT_EVENT_OPTIONS,
   DEFAULT_ALERT_EVENTS,
-  detectWebhookType,
-  isWebhookConfigured,
+  WEBHOOK_TYPE_SETTING_KEY,
+  WEBHOOK_URL_SETTING_KEY,
+  clearSavedWebhookSettings,
+  encryptWebhookUrl,
+  resolveWebhookConfig,
 } from "@/lib/alerts";
 import { getAiProvidersStatus } from "@/lib/chat/providers";
 
@@ -41,13 +44,19 @@ const SettingsPatchSchema = z.object({
   aiProvider: z
     .enum(["auto", "gemini", "openai", "anthropic", "openrouter", "custom", "none"])
     .optional(),
+  webhookUrl: z.string().trim().max(1024).optional(),
+  webhookType: z.enum(["auto", "discord", "slack", "teams", "generic"]).optional(),
+  clearWebhook: z.boolean().optional(),
 });
 
-function buildAdminMeta() {
-  const webhookUrl = process.env.ALERT_WEBHOOK_URL?.trim() || "";
+async function buildAdminMeta() {
+  const wh = await resolveWebhookConfig();
   return {
-    webhookConfigured: isWebhookConfigured(),
-    webhookType: webhookUrl ? detectWebhookType(webhookUrl) : null,
+    webhookConfigured: wh.configured,
+    webhookType: wh.type,
+    webhookConfiguredType: wh.configuredType,
+    webhookUrlMasked: wh.maskedUrl,
+    webhookSource: wh.source,
     alertOptions: ALERT_EVENT_OPTIONS,
     aiProvidersStatus: getAiProvidersStatus(),
   };
@@ -65,7 +74,7 @@ export async function GET() {
       },
       hasUsers: await hasAnyUsers(),
       publicReadOnly: isPublicReadOnlyMode(),
-      ...buildAdminMeta(),
+      ...(await buildAdminMeta()),
     });
   }
 
@@ -114,7 +123,27 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    for (const [k, v] of Object.entries(parsed)) {
+    // Handle encrypted webhook URL & type separately so plaintext URLs are never stored or echoed back
+    const { webhookUrl, webhookType, clearWebhook, ...generalFields } = parsed;
+
+    if (clearWebhook) {
+      await clearSavedWebhookSettings();
+    } else if (webhookUrl !== undefined && webhookUrl.length > 0) {
+      const check = await assertSafeOutboundUrl(webhookUrl, { allowLocalHttp: false });
+      if (!check.ok) {
+        return NextResponse.json(
+          { error: `Webhook URL rejected: ${check.reason}` },
+          { status: 400 }
+        );
+      }
+      await updateAppSetting(WEBHOOK_URL_SETTING_KEY, encryptWebhookUrl(check.url));
+    }
+
+    if (!clearWebhook && webhookType !== undefined) {
+      await updateAppSetting(WEBHOOK_TYPE_SETTING_KEY, webhookType);
+    }
+
+    for (const [k, v] of Object.entries(generalFields)) {
       if (v !== undefined) {
         await updateAppSetting(
           k,
@@ -131,7 +160,7 @@ export async function PATCH(request: NextRequest) {
       },
       hasUsers: await hasAnyUsers(),
       publicReadOnly: isPublicReadOnlyMode(),
-      ...buildAdminMeta(),
+      ...(await buildAdminMeta()),
     });
   } catch (err) {
     return NextResponse.json(

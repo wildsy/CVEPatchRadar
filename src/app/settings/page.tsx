@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
-import { Settings, Shield, Plus, Trash2, Save, UserPlus, Lock, Bell, Sparkles, Send } from "lucide-react";
+import { Settings, Shield, Plus, Trash2, Save, UserPlus, Lock, Bell, Sparkles, Send, Eye, EyeOff } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
 import { AdminSecurityCard } from "@/components/AdminSecurityCard";
 import type { AppSettingsDTO } from "@/lib/types";
@@ -54,6 +54,13 @@ export default function SettingsPage() {
   // Admin-only metadata (zero secret values returned)
   const [webhookConfigured, setWebhookConfigured] = useState(false);
   const [webhookType, setWebhookType] = useState<string | null>(null);
+  const [webhookConfiguredType, setWebhookConfiguredType] = useState<"auto" | "discord" | "slack" | "teams" | "generic">("auto");
+  const [webhookUrlMasked, setWebhookUrlMasked] = useState<string | null>(null);
+  const [webhookSource, setWebhookSource] = useState<"settings" | "env" | null>(null);
+  const [webhookUrlInput, setWebhookUrlInput] = useState("");
+  const [showWebhookInput, setShowWebhookInput] = useState(false);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+  const [webhookMsg, setWebhookMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [alertOptions, setAlertOptions] = useState<AlertOptionItem[]>([]);
   const [aiProviders, setAiProviders] = useState<AiProviderStatusItem[]>([]);
   const [testingAlert, setTestingAlert] = useState(false);
@@ -82,6 +89,9 @@ export default function SettingsPage() {
       setSettings(sd.settings);
       setWebhookConfigured(Boolean(sd.webhookConfigured));
       setWebhookType(sd.webhookType ?? null);
+      setWebhookConfiguredType(sd.webhookConfiguredType ?? "auto");
+      setWebhookUrlMasked(sd.webhookUrlMasked ?? null);
+      setWebhookSource(sd.webhookSource ?? null);
       if (Array.isArray(sd.alertOptions)) setAlertOptions(sd.alertOptions);
       if (Array.isArray(sd.aiProvidersStatus)) setAiProviders(sd.aiProvidersStatus);
     }
@@ -131,6 +141,80 @@ export default function SettingsPage() {
     if (current.has(key)) current.delete(key);
     else current.add(key);
     setSettings({ ...settings, alertEvents: Array.from(current) });
+  };
+
+  const handleSaveWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWebhook(true);
+    setWebhookMsg(null);
+    setAlertTestMsg(null);
+    try {
+      const payload: Record<string, unknown> = { webhookType: webhookConfiguredType };
+      if (webhookUrlInput.trim()) {
+        payload.webhookUrl = webhookUrlInput.trim();
+      }
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setWebhookMsg({ kind: "err", text: d.error || "Could not save webhook settings" });
+      } else {
+        setWebhookUrlInput("");
+        setShowWebhookInput(false);
+        setWebhookConfigured(Boolean(d.webhookConfigured));
+        setWebhookType(d.webhookType ?? null);
+        setWebhookConfiguredType(d.webhookConfiguredType ?? "auto");
+        setWebhookUrlMasked(d.webhookUrlMasked ?? null);
+        setWebhookSource(d.webhookSource ?? null);
+        setWebhookMsg({
+          kind: "ok",
+          text: payload.webhookUrl
+            ? "Webhook URL encrypted and saved. Plaintext input cleared."
+            : "Webhook format preference saved.",
+        });
+      }
+    } catch {
+      setWebhookMsg({ kind: "err", text: "Network error saving webhook settings" });
+    } finally {
+      setSavingWebhook(false);
+    }
+  };
+
+  const handleClearWebhook = async () => {
+    setSavingWebhook(true);
+    setWebhookMsg(null);
+    setAlertTestMsg(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clearWebhook: true }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setWebhookMsg({ kind: "err", text: d.error || "Could not remove webhook" });
+      } else {
+        setWebhookUrlInput("");
+        setWebhookConfigured(Boolean(d.webhookConfigured));
+        setWebhookType(d.webhookType ?? null);
+        setWebhookConfiguredType(d.webhookConfiguredType ?? "auto");
+        setWebhookUrlMasked(d.webhookUrlMasked ?? null);
+        setWebhookSource(d.webhookSource ?? null);
+        setWebhookMsg({
+          kind: "ok",
+          text: d.webhookConfigured
+            ? "Removed saved webhook. Reverted to environment variable webhook."
+            : "Saved webhook removed.",
+        });
+      }
+    } catch {
+      setWebhookMsg({ kind: "err", text: "Network error removing webhook" });
+    } finally {
+      setSavingWebhook(false);
+    }
   };
 
   const handleTestAlert = async () => {
@@ -381,10 +465,10 @@ export default function SettingsPage() {
         onStatusChange={load}
       />
 
-      {/* Webhook Alert Preferences (env-var URL only; checkboxes stored in settings) */}
+      {/* Webhook Alert Preferences (encrypted DB URL with masking, env-var fallback) */}
       <div className="card p-5 space-y-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Bell className="h-4 w-4 text-accent" />
             <h2 className="text-sm font-semibold text-fg">Webhook Alert Preferences</h2>
             {isAdmin && (
@@ -395,7 +479,9 @@ export default function SettingsPage() {
                     : "border-border bg-surface-elevated text-fg-subtle"
                 }`}
               >
-                {webhookConfigured ? `Configured · ${webhookType ?? "webhook"}` : "Not configured"}
+                {webhookConfigured
+                  ? `Configured · ${webhookType ?? "webhook"} · ${webhookSource === "settings" ? "Settings" : "Env"}`
+                  : "Not configured"}
               </span>
             )}
           </div>
@@ -413,9 +499,97 @@ export default function SettingsPage() {
         </div>
 
         <p className="text-fg-muted">
-          Set <code className="font-mono text-fg">ALERT_WEBHOOK_URL</code> (and optional{" "}
-          <code className="font-mono text-fg">ALERT_WEBHOOK_TYPE=discord|slack|teams|generic</code>) in environment variables. Alerts are bundled into one lightweight digest per sync run with SSRF protection and a 4s timeout.
+          Paste a Discord, Slack, Microsoft Teams, or generic <code className="font-mono text-fg">https://</code> webhook URL below (stored encrypted with AES-256-GCM in PostgreSQL and always masked after saving). Also supports optional <code className="font-mono text-fg">ALERT_WEBHOOK_URL</code> env var fallback. Alerts are bundled into one lightweight digest per sync run with SSRF protection and a 4s timeout.
         </p>
+
+        {isAdmin && (
+          <form onSubmit={handleSaveWebhook} className="rounded-lg border border-border bg-surface-elevated/40 p-4 space-y-3">
+            {webhookConfigured && webhookUrlMasked && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2">
+                <div className="min-w-0 flex items-center gap-2">
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span className="truncate font-mono text-[11px] text-fg select-all">
+                    {webhookUrlMasked}
+                  </span>
+                  <span className="shrink-0 rounded border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[9px] uppercase text-fg-subtle">
+                    {webhookSource === "settings" ? "Encrypted DB" : "Env Var"}
+                  </span>
+                </div>
+                {webhookSource === "settings" && (
+                  <button
+                    type="button"
+                    onClick={handleClearWebhook}
+                    disabled={savingWebhook}
+                    className="inline-flex items-center gap-1 text-[11px] text-fg-muted hover:text-rose-400 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" /> Remove
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+              <div className="sm:col-span-7">
+                <label className="mb-1 block text-fg-muted">
+                  {webhookConfigured ? "Replace Webhook URL (HTTPS only)" : "Webhook URL (HTTPS only)"}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showWebhookInput ? "url" : "password"}
+                    value={webhookUrlInput}
+                    onChange={(e) => setWebhookUrlInput(e.target.value)}
+                    placeholder="https://discord.com/api/webhooks/..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="input-field pr-9 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowWebhookInput((v) => !v)}
+                    aria-label={showWebhookInput ? "Hide webhook URL" : "Show webhook URL"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg"
+                  >
+                    {showWebhookInput ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-fg-muted">Payload Format</label>
+                <select
+                  value={webhookConfiguredType}
+                  onChange={(e) =>
+                    setWebhookConfiguredType(
+                      e.target.value as "auto" | "discord" | "slack" | "teams" | "generic"
+                    )
+                  }
+                  className="input-field"
+                >
+                  <option value="auto">Auto-detect</option>
+                  <option value="discord">Discord</option>
+                  <option value="slack">Slack</option>
+                  <option value="teams">Microsoft Teams</option>
+                  <option value="generic">Generic JSON</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={savingWebhook || (!webhookUrlInput.trim() && !webhookConfigured)}
+                  className="btn-primary w-full justify-center text-xs disabled:opacity-45"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingWebhook ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </div>
+
+            {webhookMsg && (
+              <div className={webhookMsg.kind === "ok" ? "text-emerald-400" : "text-rose-400"}>
+                {webhookMsg.text}
+              </div>
+            )}
+          </form>
+        )}
 
         {alertTestMsg && (
           <div className="rounded border border-border bg-surface-elevated px-3 py-2 text-fg">

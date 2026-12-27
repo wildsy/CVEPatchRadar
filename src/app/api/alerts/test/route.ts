@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthenticated } from "@/lib/auth";
 import { checkRateLimit, getClientIpHash } from "@/lib/security";
-import { isWebhookConfigured, sendAlertWebhook } from "@/lib/alerts";
+import { resolveWebhookConfig, sendAlertWebhook } from "@/lib/alerts";
 
 export async function POST(request: NextRequest) {
   const auth = await requireAuthenticated(request, { requireAdmin: true });
@@ -20,9 +20,10 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!isWebhookConfigured()) {
+  const wh = await resolveWebhookConfig();
+  if (!wh.configured) {
     return NextResponse.json(
-      { error: "ALERT_WEBHOOK_URL is not configured in environment variables." },
+      { error: "No webhook URL is configured. Add one in Settings → Webhook Alert Preferences." },
       { status: 400 }
     );
   }
@@ -34,6 +35,7 @@ export async function POST(request: NextRequest) {
       "• Future alerts are sent as a single lightweight digest after sync runs.",
     ],
     meta: { test: true },
+    resolved: wh,
   });
 
   return NextResponse.json(res, { status: res.sent ? 200 : 502 });

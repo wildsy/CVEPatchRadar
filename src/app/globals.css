@@ -1,0 +1,156 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Merged Design System:
+ * - Warm editorial neutrals & hairline restraint inspired by dhaafin.vercel.app
+ * - Clean workspace rail, generous breathing room, and calm utility chrome inspired by Google AI Studio
+ * - Typography: Google Sans + JetBrains Mono
+ */
+
+:root {
+  /* Light Mode — Warm Alabaster Paper */
+  --bg: 250 249 246;             /* #FAF9F6 */
+  --surface: 255 255 255;        /* #FFFFFF */
+  --surface-elevated: 243 241 236; /* #F3F1EC */
+  --surface-hover: 235 233 227;  /* #EBE9E3 */
+  --border: 229 227 221;         /* #E5E3DD */
+  --border-subtle: 238 236 230;  /* #EEECE6 */
+  --border-strong: 201 198 190;  /* #C9C6BE */
+  --fg: 26 26 25;                /* #1A1A19 */
+  --fg-muted: 94 93 89;          /* #5E5D59 (contrast >= 6:1 on #FAF9F6) */
+  --fg-subtle: 118 117 113;      /* #767571 (contrast >= 4.5:1) */
+  --accent: 26 115 232;          /* Google Blue #1A73E8 */
+  --accent-hover: 21 88 182;
+  --accent-soft: rgba(26, 115, 232, 0.08);
+  --btn-primary-bg: 26 26 25;    /* Warm charcoal button */
+  --btn-primary-fg: 250 249 246;
+  --btn-primary-hover: 48 48 45;
+  --code-bg: 243 241 236;
+  --code-fg: 26 26 25;
+}
+
+.dark {
+  /* Dark Mode — Warm Matte Charcoal (dhaafin #1B1B19 + AI Studio #141413/#232220) */
+  --bg: 20 20 19;                /* #141413 */
+  --surface: 27 27 25;           /* #1B1B19 */
+  --surface-elevated: 35 34 32;  /* #232220 */
+  --surface-hover: 44 43 40;     /* #2C2B28 */
+  --border: 46 45 42;            /* #2E2D2A */
+  --border-subtle: 38 37 34;     /* #262522 */
+  --border-strong: 68 67 63;     /* #44433F */
+  --fg: 234 232 227;             /* #EAE8E3 warm off-white */
+  --fg-muted: 168 165 158;       /* #A8A59E (contrast >= 6.8:1 on #141413) */
+  --fg-subtle: 138 135 129;      /* #8A8781 (contrast >= 4.6:1 on #141413) */
+  --accent: 138 180 248;         /* Google AI Studio Soft Blue #8AB4F8 */
+  --accent-hover: 174 203 250;
+  --accent-soft: rgba(138, 180, 248, 0.11);
+  --btn-primary-bg: 234 232 227; /* Warm off-white primary button */
+  --btn-primary-fg: 20 20 19;
+  --btn-primary-hover: 255 255 255;
+  --code-bg: 18 18 17;
+  --code-fg: 226 224 218;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: rgb(var(--bg));
+    color: rgb(var(--fg));
+    font-family: "Google Sans", "Product Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  select {
+    cursor: pointer;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgb(var(--accent));
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle quiet scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--border-strong) / 0.45);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--border-strong) / 0.75);
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-border bg-surface;
+  }
+  .card-flat {
+    @apply border-t border-border bg-transparent;
+  }
+  .card-hover {
+    @apply rounded-xl border border-border bg-surface transition-colors duration-150 hover:border-border-strong hover:bg-surface-elevated/40;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[rgb(var(--btn-primary-bg))] px-3.5 py-2 text-[13px] font-medium text-[rgb(var(--btn-primary-fg))] transition-colors duration-150 hover:bg-[rgb(var(--btn-primary-hover))] disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2 text-[13px] font-medium text-fg transition-colors duration-150 hover:border-border-strong hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-fg-muted transition-colors duration-150 hover:bg-surface-elevated hover:text-fg;
+  }
+  .input-field {
+    @apply w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-fg placeholder:text-fg-subtle transition-colors duration-150 focus:border-border-strong focus:outline-none focus:ring-1 focus:ring-accent/40;
+  }
+  .editorial-link {
+    @apply text-fg underline decoration-border-strong underline-offset-4 transition-colors duration-150 hover:decoration-fg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #1a1a19 !important;
+  }
+  .card {
+    border-color: #d5d3cd !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+}

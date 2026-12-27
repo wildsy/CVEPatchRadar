@@ -1,0 +1,13 @@
+node_modules
+.next
+data
+*.db
+*.db-shm
+*.db-wal
+.git
+.gitignore
+README.md
+.env*
+npm-debug.log*
+brag-output
+docs

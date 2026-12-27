@@ -1,0 +1,1 @@
+CVEPatchRadar is live: one self-hostable dashboard for MSRC, Red Hat, Oracle ELSA/UEK, Solaris, PostgreSQL, Debian, CISA KEV, EPSS, NVD, and CVE.org — with Patch Advisory & automated Patch Tuesday rollups, SSRF-guarded webhook digests, and a zero-LLM guest Q&A drawer (admin-only AI RAG). Built with Next.js 15, Neon Postgres, and GitHub Actions (MIT).

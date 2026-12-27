@@ -1,0 +1,49 @@
+name: Sync CVE Feeds
+
+on:
+  schedule:
+    # Run every 6 hours UTC on Ubuntu (includes bzip2 for Oracle Linux OVAL)
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      window_days:
+        description: "Sync lookback window in days (30, 90, 180, 365)"
+        required: false
+        default: "90"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-cve-feeds
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Ensure bzip2 is available
+        run: which bzip2 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends bzip2)
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Run multi-vendor CVE sync into Neon Postgres
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          VULDB_API_KEY: ${{ secrets.VULDB_API_KEY }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          ALERT_WEBHOOK_TYPE: ${{ secrets.ALERT_WEBHOOK_TYPE }}
+          SYNC_WINDOW_DAYS: ${{ github.event.inputs.window_days || '90' }}
+        run: npx tsx scripts/sync.ts

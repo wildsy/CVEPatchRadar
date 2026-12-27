@@ -1,0 +1,213 @@
+import { assertSafeOutboundUrl } from "./security";
+
+export const ALERT_EVENT_OPTIONS = [
+  { key: "patch_tuesday", label: "Patch Tuesday Releases", description: "New monthly MSRC Patch Tuesday cycle rollup" },
+  { key: "windows_oob", label: "Windows Out-of-Band (OOB)", description: "Emergency off-cycle Microsoft KBs" },
+  { key: "critical_cve", label: "Critical CVEs (CVSS ≥ 9.0)", description: "Newly ingested Critical vulnerabilities" },
+  { key: "cisa_kev", label: "CISA KEV Exploited", description: "Actively exploited vulnerabilities added to KEV" },
+  { key: "solaris_sru", label: "New Solaris SRU Releases", description: "Oracle Solaris 11.4 SRU updates" },
+  { key: "rhel_elsa_kernel", label: "RHEL / ELSA Kernel", description: "Linux kernel errata requiring reboot planning" },
+  { key: "high_epss", label: "High EPSS Spike (≥ 50%)", description: "Elevated 30-day exploitation probability" },
+  { key: "mssql", label: "Microsoft SQL Server", description: "SQL Server 2016–2025 security updates" },
+  { key: "dotnet", label: ".NET Framework", description: ".NET / ASP.NET security advisories" },
+  { key: "oracle_db_weblogic", label: "Oracle DB / WebLogic", description: "Database CSPU & WebLogic alerts" },
+  { key: "postgresql", label: "PostgreSQL / EDB", description: "Upstream PostgreSQL 15–18 advisories" },
+  { key: "debian_dsa", label: "Debian Security (DSA)", description: "New Debian Security Advisories" },
+] as const;
+
+export type AlertEventKey = (typeof ALERT_EVENT_OPTIONS)[number]["key"];
+
+export const DEFAULT_ALERT_EVENTS: AlertEventKey[] = [
+  "patch_tuesday",
+  "windows_oob",
+  "critical_cve",
+  "cisa_kev",
+  "solaris_sru",
+];
+
+export type WebhookType = "discord" | "slack" | "teams" | "generic";
+
+export function isWebhookConfigured(): boolean {
+  return Boolean(process.env.ALERT_WEBHOOK_URL?.trim());
+}
+
+export function detectWebhookType(url: string): WebhookType {
+  const configured = process.env.ALERT_WEBHOOK_TYPE?.trim().toLowerCase();
+  if (
+    configured === "discord" ||
+    configured === "slack" ||
+    configured === "teams" ||
+    configured === "generic"
+  ) {
+    return configured;
+  }
+  const lower = url.toLowerCase();
+  if (lower.includes("discord.com/api/webhooks") || lower.includes("discordapp.com/api/webhooks")) {
+    return "discord";
+  }
+  if (lower.includes("hooks.slack.com")) return "slack";
+  if (lower.includes("webhook.office.com") || lower.includes("powerplatform.com")) return "teams";
+  return "generic";
+}
+
+function buildPayload(
+  type: WebhookType,
+  title: string,
+  lines: string[],
+  meta?: Record<string, unknown>
+) {
+  const bodyText = [title, ...lines].join("\n").slice(0, 1900);
+  switch (type) {
+    case "discord":
+      return {
+        username: "CVEPatchRadar",
+        embeds: [
+          {
+            title: title.slice(0, 240),
+            description: lines.join("\n").slice(0, 3500),
+            color: 0x1d4ed8,
+            footer: { text: "CVEPatchRadar · Lightweight Digest Alert" },
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      };
+    case "slack":
+      return {
+        text: bodyText,
+      };
+    case "teams":
+      return {
+        "@type": "MessageCard",
+        "@context": "https://schema.org/extensions",
+        themeColor: "1D4ED8",
+        summary: title,
+        title,
+        text: lines.join("\n\n").slice(0, 3500),
+      };
+    default:
+      return {
+        source: "CVEPatchRadar",
+        title,
+        items: lines,
+        timestamp: new Date().toISOString(),
+        ...(meta ? { meta } : {}),
+      };
+  }
+}
+
+export interface AlertDigestResult {
+  sent: boolean;
+  skipped: boolean;
+  reason: string;
+}
+
+/**
+ * Sends at most ONE lightweight bundled digest webhook per sync run.
+ * Strict 4s timeout, SSRF DNS check, no redirects, <1ms skip when unset.
+ */
+export async function sendAlertWebhook(params: {
+  title: string;
+  lines: string[];
+  meta?: Record<string, unknown>;
+}): Promise<AlertDigestResult> {
+  const rawUrl = process.env.ALERT_WEBHOOK_URL?.trim();
+  if (!rawUrl) {
+    return { sent: false, skipped: true, reason: "ALERT_WEBHOOK_URL is not configured." };
+  }
+  if (params.lines.length === 0) {
+    return { sent: false, skipped: true, reason: "No matching alert events." };
+  }
+
+  const check = await assertSafeOutboundUrl(rawUrl, { allowLocalHttp: false });
+  if (!check.ok) {
+    console.warn(`[CVEPatchRadar] Alert webhook blocked: ${check.reason}`);
+    return { sent: false, skipped: true, reason: check.reason };
+  }
+
+  const type = detectWebhookType(check.url);
+  const payload = buildPayload(type, params.title, params.lines, params.meta);
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetch(check.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "CVEPatchRadar",
+      },
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      return { sent: false, skipped: false, reason: `Webhook returned HTTP ${res.status}` };
+    }
+    return { sent: true, skipped: false, reason: `Delivered via ${type}` };
+  } catch (err) {
+    return {
+      sent: false,
+      skipped: false,
+      reason: err instanceof Error && err.name === "AbortError" ? "Webhook timed out (4s)" : "Webhook delivery failed",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface AlertCandidate {
+  externalId: string;
+  vendor: string;
+  customVendorName?: string | null;
+  title: string;
+  severity: string;
+  cvssScore?: number | null;
+  epssScore?: number | null;
+  isKev?: boolean;
+  isNew?: boolean;
+  patchTuesdayCycle?: string | null;
+}
+
+export function matchAlertLines(
+  candidates: AlertCandidate[],
+  enabledEvents: Set<AlertEventKey>
+): string[] {
+  const buckets = new Map<AlertEventKey, string[]>();
+  const add = (key: AlertEventKey, item: string) => {
+    if (!enabledEvents.has(key)) return;
+    const arr = buckets.get(key) ?? [];
+    if (arr.length < 5) arr.push(item);
+    buckets.set(key, arr);
+  };
+
+  for (const c of candidates) {
+    const hay = `${c.externalId} ${c.title} ${c.customVendorName ?? ""}`.toLowerCase();
+    const label = `${c.externalId}${c.cvssScore != null ? ` (CVSS ${c.cvssScore.toFixed(1)})` : ""} — ${c.title.slice(0, 72)}`;
+
+    if (c.patchTuesdayCycle) {
+      add("patch_tuesday", c.title);
+      continue;
+    }
+    if (!c.isNew) continue;
+    if (c.isKev) add("cisa_kev", label);
+    if ((c.cvssScore ?? 0) >= 9.0) add("critical_cve", label);
+    if ((c.epssScore ?? 0) >= 0.5) add("high_epss", `${c.externalId} (EPSS ${((c.epssScore ?? 0) * 100).toFixed(1)}%)`);
+    if (hay.includes("oob") || hay.includes("out-of-band")) add("windows_oob", label);
+    if (c.vendor === "oracle_solaris" || hay.includes("solaris 11.4") || hay.includes("sru")) add("solaris_sru", label);
+    if ((c.vendor === "redhat" || c.vendor === "oracle_elsa") && hay.includes("kernel")) add("rhel_elsa_kernel", label);
+    if (hay.includes("sql server")) add("mssql", label);
+    if (hay.includes(".net")) add("dotnet", label);
+    if (hay.includes("oracle database") || hay.includes("weblogic") || hay.includes("cspu")) add("oracle_db_weblogic", label);
+    if (c.vendor === "edb" || hay.includes("postgres")) add("postgresql", label);
+    if (c.externalId.startsWith("DSA-") || hay.includes("debian")) add("debian_dsa", label);
+  }
+
+  const lines: string[] = [];
+  for (const opt of ALERT_EVENT_OPTIONS) {
+    const items = buckets.get(opt.key);
+    if (items && items.length > 0) {
+      lines.push(`**${opt.label}** (${items.length}${items.length === 5 ? "+" : ""}):\n${items.map((x) => `• ${x}`).join("\n")}`);
+    }
+  }
+  return lines;
+}

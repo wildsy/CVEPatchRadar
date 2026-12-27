@@ -21,9 +21,9 @@ import { fetchCveOrgRecords } from "./cveorg";
 import { fetchVulDbEnrichment } from "./vuldb";
 import {
   DEFAULT_ALERT_EVENTS,
-  resolveWebhookConfig,
+  resolveAllWebhooks,
   matchAlertLines,
-  sendAlertWebhook,
+  sendAlertWebhooks,
   type AlertCandidate,
   type AlertEventKey,
 } from "@/lib/alerts";
@@ -873,23 +873,23 @@ export async function runHybridSync(options?: {
       ? DEFAULT_ALERT_EVENTS
       : []) as AlertEventKey[]
   );
-  const webhookCfg = await resolveWebhookConfig();
-  if (webhookCfg.configured && enabledKeys.size > 0 && alertCandidates.length > 0) {
+  const enabledWebhooks = (await resolveAllWebhooks()).filter((w) => w.enabled);
+  if (enabledWebhooks.length > 0 && enabledKeys.size > 0 && alertCandidates.length > 0) {
     const started = new Date().toISOString();
     const t0 = Date.now();
     const lines = matchAlertLines(alertCandidates, enabledKeys);
     if (lines.length > 0) {
-      const digest = await sendAlertWebhook({
+      const digest = await sendAlertWebhooks({
         title: `CVEPatchRadar Digest — ${new Date().toISOString().slice(0, 10)}`,
         lines,
         meta: { candidateCount: alertCandidates.length },
-        resolved: webhookCfg,
+        targets: enabledWebhooks,
       });
       const res: SyncResultSummary = {
         source: "alerts",
         status: digest.sent ? "success" : digest.skipped ? "skipped" : "error",
         itemsFetched: alertCandidates.length,
-        itemsUpserted: digest.sent ? 1 : 0,
+        itemsUpserted: digest.sentCount,
         durationMs: Date.now() - t0,
         message: digest.reason,
       };

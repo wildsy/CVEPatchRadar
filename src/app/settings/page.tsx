@@ -29,6 +29,17 @@ interface AlertOptionItem {
   description: string;
 }
 
+interface WebhookItemDTO {
+  id: string;
+  label: string;
+  type: string;
+  configuredType: "auto" | "discord" | "slack" | "teams" | "telegram" | "generic";
+  maskedUrl: string;
+  enabled: boolean;
+  source: "settings" | "env";
+  createdAt: string;
+}
+
 interface AiProviderStatusItem {
   key: string;
   label: string;
@@ -51,15 +62,15 @@ export default function SettingsPage() {
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
-  // Admin-only metadata (zero secret values returned)
-  const [webhookConfigured, setWebhookConfigured] = useState(false);
-  const [webhookType, setWebhookType] = useState<string | null>(null);
-  const [webhookConfiguredType, setWebhookConfiguredType] = useState<"auto" | "discord" | "slack" | "teams" | "telegram" | "generic">("auto");
-  const [webhookUrlMasked, setWebhookUrlMasked] = useState<string | null>(null);
-  const [webhookSource, setWebhookSource] = useState<"settings" | "env" | null>(null);
-  const [webhookUrlInput, setWebhookUrlInput] = useState("");
+  // Admin-only multi-webhook metadata (zero plaintext URLs returned)
+  const [webhooks, setWebhooks] = useState<WebhookItemDTO[]>([]);
+  const [maxWebhooks, setMaxWebhooks] = useState(10);
+  const [newWebhookLabel, setNewWebhookLabel] = useState("");
+  const [newWebhookUrl, setNewWebhookUrl] = useState("");
+  const [newWebhookType, setNewWebhookType] = useState<"auto" | "discord" | "slack" | "teams" | "telegram" | "generic">("auto");
   const [showWebhookInput, setShowWebhookInput] = useState(false);
   const [savingWebhook, setSavingWebhook] = useState(false);
+  const [busyWebhookId, setBusyWebhookId] = useState<string | null>(null);
   const [webhookMsg, setWebhookMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [alertOptions, setAlertOptions] = useState<AlertOptionItem[]>([]);
   const [aiProviders, setAiProviders] = useState<AiProviderStatusItem[]>([]);
@@ -87,11 +98,8 @@ export default function SettingsPage() {
     if (sRes.ok) {
       const sd = await sRes.json();
       setSettings(sd.settings);
-      setWebhookConfigured(Boolean(sd.webhookConfigured));
-      setWebhookType(sd.webhookType ?? null);
-      setWebhookConfiguredType(sd.webhookConfiguredType ?? "auto");
-      setWebhookUrlMasked(sd.webhookUrlMasked ?? null);
-      setWebhookSource(sd.webhookSource ?? null);
+      if (Array.isArray(sd.webhooks)) setWebhooks(sd.webhooks);
+      if (typeof sd.maxWebhooks === "number") setMaxWebhooks(sd.maxWebhooks);
       if (Array.isArray(sd.alertOptions)) setAlertOptions(sd.alertOptions);
       if (Array.isArray(sd.aiProvidersStatus)) setAiProviders(sd.aiProvidersStatus);
     }
@@ -143,94 +151,125 @@ export default function SettingsPage() {
     setSettings({ ...settings, alertEvents: Array.from(current) });
   };
 
-  const handleSaveWebhook = async (e: React.FormEvent) => {
+  const enabledWebhookCount = webhooks.filter((w) => w.enabled).length;
+
+  const handleAddWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newWebhookUrl.trim()) return;
     setSavingWebhook(true);
     setWebhookMsg(null);
     setAlertTestMsg(null);
     try {
-      const payload: Record<string, unknown> = { webhookType: webhookConfiguredType };
-      if (webhookUrlInput.trim()) {
-        payload.webhookUrl = webhookUrlInput.trim();
-      }
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          addWebhook: {
+            label: newWebhookLabel.trim() || undefined,
+            url: newWebhookUrl.trim(),
+            type: newWebhookType,
+          },
+        }),
       });
       const d = await res.json();
       if (!res.ok) {
-        setWebhookMsg({ kind: "err", text: d.error || "Could not save webhook settings" });
+        setWebhookMsg({ kind: "err", text: d.error || "Could not add webhook" });
       } else {
-        setWebhookUrlInput("");
+        setNewWebhookLabel("");
+        setNewWebhookUrl("");
+        setNewWebhookType("auto");
         setShowWebhookInput(false);
-        setWebhookConfigured(Boolean(d.webhookConfigured));
-        setWebhookType(d.webhookType ?? null);
-        setWebhookConfiguredType(d.webhookConfiguredType ?? "auto");
-        setWebhookUrlMasked(d.webhookUrlMasked ?? null);
-        setWebhookSource(d.webhookSource ?? null);
+        if (Array.isArray(d.webhooks)) setWebhooks(d.webhooks);
         setWebhookMsg({
           kind: "ok",
-          text: payload.webhookUrl
-            ? "Webhook URL encrypted and saved. Plaintext input cleared."
-            : "Webhook format preference saved.",
+          text: "Webhook encrypted and added. Plaintext input cleared.",
         });
       }
     } catch {
-      setWebhookMsg({ kind: "err", text: "Network error saving webhook settings" });
+      setWebhookMsg({ kind: "err", text: "Network error adding webhook" });
     } finally {
       setSavingWebhook(false);
     }
   };
 
-  const handleClearWebhook = async () => {
-    setSavingWebhook(true);
+  const handleToggleWebhook = async (item: WebhookItemDTO) => {
+    if (item.source !== "settings") return;
+    setBusyWebhookId(item.id);
+    setWebhookMsg(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          updateWebhook: { id: item.id, enabled: !item.enabled },
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setWebhookMsg({ kind: "err", text: d.error || "Could not update webhook" });
+      } else if (Array.isArray(d.webhooks)) {
+        setWebhooks(d.webhooks);
+      }
+    } catch {
+      setWebhookMsg({ kind: "err", text: "Network error updating webhook" });
+    } finally {
+      setBusyWebhookId(null);
+    }
+  };
+
+  const handleRemoveWebhook = async (item: WebhookItemDTO) => {
+    if (item.source !== "settings") return;
+    setBusyWebhookId(item.id);
     setWebhookMsg(null);
     setAlertTestMsg(null);
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clearWebhook: true }),
+        body: JSON.stringify({ removeWebhookId: item.id }),
       });
       const d = await res.json();
       if (!res.ok) {
         setWebhookMsg({ kind: "err", text: d.error || "Could not remove webhook" });
       } else {
-        setWebhookUrlInput("");
-        setWebhookConfigured(Boolean(d.webhookConfigured));
-        setWebhookType(d.webhookType ?? null);
-        setWebhookConfiguredType(d.webhookConfiguredType ?? "auto");
-        setWebhookUrlMasked(d.webhookUrlMasked ?? null);
-        setWebhookSource(d.webhookSource ?? null);
-        setWebhookMsg({
-          kind: "ok",
-          text: d.webhookConfigured
-            ? "Removed saved webhook. Reverted to environment variable webhook."
-            : "Saved webhook removed.",
-        });
+        if (Array.isArray(d.webhooks)) setWebhooks(d.webhooks);
+        setWebhookMsg({ kind: "ok", text: `Removed "${item.label}".` });
       }
     } catch {
       setWebhookMsg({ kind: "err", text: "Network error removing webhook" });
     } finally {
-      setSavingWebhook(false);
+      setBusyWebhookId(null);
     }
   };
 
-  const handleTestAlert = async () => {
-    setTestingAlert(true);
+  const handleTestAlert = async (webhookId?: string) => {
+    if (webhookId) setBusyWebhookId(webhookId);
+    else setTestingAlert(true);
     setAlertTestMsg(null);
     try {
-      const res = await fetch("/api/alerts/test", { method: "POST" });
+      const res = await fetch("/api/alerts/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(webhookId ? { webhookId } : {}),
+      });
       const d = await res.json();
       if (!res.ok) {
-        setAlertTestMsg(d.error || d.reason || "Test alert failed");
+        const detail =
+          Array.isArray(d.results) && d.results.length > 0
+            ? d.results.map((r: { label: string; reason: string }) => `${r.label}: ${r.reason}`).join(" · ")
+            : d.error || d.reason || "Test alert failed";
+        setAlertTestMsg(detail);
       } else {
-        setAlertTestMsg(d.reason || "Test alert delivered");
+        const detail =
+          Array.isArray(d.results) && d.results.length > 0
+            ? d.results.map((r: { label: string; reason: string }) => `${r.label}: ${r.reason}`).join(" · ")
+            : d.reason || "Test alert delivered";
+        setAlertTestMsg(detail);
       }
     } catch {
       setAlertTestMsg("Network error while testing webhook");
     } finally {
+      setBusyWebhookId(null);
       setTestingAlert(false);
     }
   };
@@ -465,7 +504,7 @@ export default function SettingsPage() {
         onStatusChange={load}
       />
 
-      {/* Webhook Alert Preferences (encrypted DB URL with masking, env-var fallback) */}
+      {/* Webhook Alert Preferences (multiple encrypted DB URLs with masking + env-var support) */}
       <div className="card p-5 space-y-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -474,13 +513,13 @@ export default function SettingsPage() {
             {isAdmin && (
               <span
                 className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
-                  webhookConfigured
+                  enabledWebhookCount > 0
                     ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
                     : "border-border bg-surface-elevated text-fg-subtle"
                 }`}
               >
-                {webhookConfigured
-                  ? `Configured · ${webhookType ?? "webhook"} · ${webhookSource === "settings" ? "Settings" : "Env"}`
+                {enabledWebhookCount > 0
+                  ? `${enabledWebhookCount} active (${webhooks.length}/${maxWebhooks})`
                   : "Not configured"}
               </span>
             )}
@@ -488,56 +527,109 @@ export default function SettingsPage() {
           {isAdmin && (
             <button
               type="button"
-              onClick={handleTestAlert}
-              disabled={testingAlert || !webhookConfigured}
+              onClick={() => handleTestAlert()}
+              disabled={testingAlert || enabledWebhookCount === 0}
               className="btn-secondary h-7 px-3 py-0 text-[11px] disabled:opacity-50"
             >
               <Send className="h-3 w-3" />
-              {testingAlert ? "Sending…" : "Send Test Alert"}
+              {testingAlert ? "Sending…" : enabledWebhookCount > 1 ? `Test All (${enabledWebhookCount})` : "Send Test Alert"}
             </button>
           )}
         </div>
 
         <p className="text-fg-muted">
-          Paste a Discord, Slack, Microsoft Teams, Telegram (<code className="font-mono text-fg">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage?chat_id=&lt;ID&gt;</code>), or generic <code className="font-mono text-fg">https://</code> webhook URL below (stored encrypted with AES-256-GCM in PostgreSQL and always masked after saving). Also supports optional <code className="font-mono text-fg">ALERT_WEBHOOK_URL</code> env var fallback. Alerts are bundled into one lightweight digest per sync run with SSRF protection and a 4s timeout.
+          Add multiple Discord, Slack, Microsoft Teams, Telegram (<code className="font-mono text-fg">https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage?chat_id=&lt;ID&gt;</code>), or generic <code className="font-mono text-fg">https://</code> destinations (up to {maxWebhooks}). URLs are stored encrypted with AES-256-GCM in PostgreSQL and always masked after saving. Every enabled webhook receives one bundled digest in parallel per sync run (SSRF-guarded, 4s timeout each).
         </p>
 
         {isAdmin && (
-          <form onSubmit={handleSaveWebhook} className="rounded-lg border border-border bg-surface-elevated/40 p-4 space-y-3">
-            {webhookConfigured && webhookUrlMasked && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2">
-                <div className="min-w-0 flex items-center gap-2">
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <span className="truncate font-mono text-[11px] text-fg select-all">
-                    {webhookUrlMasked}
-                  </span>
-                  <span className="shrink-0 rounded border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[9px] uppercase text-fg-subtle">
-                    {webhookSource === "settings" ? "Encrypted DB" : "Env Var"}
-                  </span>
-                </div>
-                {webhookSource === "settings" && (
-                  <button
-                    type="button"
-                    onClick={handleClearWebhook}
-                    disabled={savingWebhook}
-                    className="inline-flex items-center gap-1 text-[11px] text-fg-muted hover:text-rose-400 disabled:opacity-50"
+          <div className="rounded-lg border border-border bg-surface-elevated/40 p-4 space-y-3">
+            {webhooks.length > 0 && (
+              <div className="divide-y divide-border-subtle rounded-md border border-border bg-bg">
+                {webhooks.map((wh) => (
+                  <div
+                    key={wh.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 ${
+                      wh.enabled ? "" : "opacity-60"
+                    }`}
                   >
-                    <Trash2 className="h-3 w-3" /> Remove
-                  </button>
-                )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Lock className={`h-3 w-3 shrink-0 ${wh.enabled ? "text-emerald-400" : "text-fg-subtle"}`} />
+                        <span className="font-semibold text-fg">{wh.label}</span>
+                        <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[9px] uppercase text-fg-muted">
+                          {wh.type}
+                        </span>
+                        <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[9px] uppercase text-fg-subtle">
+                          {wh.source === "settings" ? "Encrypted DB" : "Env Var"}
+                        </span>
+                        {!wh.enabled && (
+                          <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[9px] uppercase text-amber-400">
+                            Paused
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-fg-subtle select-all">
+                        {wh.maskedUrl}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {wh.source === "settings" && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWebhook(wh)}
+                          disabled={busyWebhookId === wh.id}
+                          className="btn-secondary h-7 px-2.5 py-0 text-[11px] disabled:opacity-50"
+                        >
+                          {wh.enabled ? "Pause" : "Enable"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleTestAlert(wh.id)}
+                        disabled={busyWebhookId === wh.id}
+                        className="btn-secondary h-7 px-2.5 py-0 text-[11px] disabled:opacity-50"
+                      >
+                        <Send className="h-3 w-3" />
+                        {busyWebhookId === wh.id ? "Sending…" : "Test"}
+                      </button>
+                      {wh.source === "settings" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveWebhook(wh)}
+                          disabled={busyWebhookId === wh.id}
+                          aria-label={`Remove ${wh.label}`}
+                          className="text-fg-subtle hover:text-rose-400 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
-              <div className="sm:col-span-7">
-                <label className="mb-1 block text-fg-muted">
-                  {webhookConfigured ? "Replace Webhook URL (HTTPS only)" : "Webhook URL (HTTPS only)"}
-                </label>
+            <form onSubmit={handleAddWebhook} className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-fg-muted">Label</label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={newWebhookLabel}
+                  onChange={(e) => setNewWebhookLabel(e.target.value)}
+                  placeholder="e.g. Telegram Ops"
+                  className="input-field text-[11px]"
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <label className="mb-1 block text-fg-muted">Webhook URL (HTTPS only)</label>
                 <div className="relative">
                   <input
+                    required
                     type={showWebhookInput ? "url" : "password"}
-                    value={webhookUrlInput}
-                    onChange={(e) => setWebhookUrlInput(e.target.value)}
+                    value={newWebhookUrl}
+                    onChange={(e) => setNewWebhookUrl(e.target.value)}
                     placeholder="https://discord.com/api/webhooks/..."
                     autoComplete="off"
                     spellCheck={false}
@@ -553,12 +645,12 @@ export default function SettingsPage() {
                   </button>
                 </div>
               </div>
-              <div className="sm:col-span-3">
-                <label className="mb-1 block text-fg-muted">Payload Format</label>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-fg-muted">Format</label>
                 <select
-                  value={webhookConfiguredType}
+                  value={newWebhookType}
                   onChange={(e) =>
-                    setWebhookConfiguredType(
+                    setNewWebhookType(
                       e.target.value as "auto" | "discord" | "slack" | "teams" | "telegram" | "generic"
                     )
                   }
@@ -568,28 +660,28 @@ export default function SettingsPage() {
                   <option value="telegram">Telegram Bot</option>
                   <option value="discord">Discord</option>
                   <option value="slack">Slack</option>
-                  <option value="teams">Microsoft Teams</option>
+                  <option value="teams">Teams</option>
                   <option value="generic">Generic JSON</option>
                 </select>
               </div>
               <div className="sm:col-span-2">
                 <button
                   type="submit"
-                  disabled={savingWebhook || (!webhookUrlInput.trim() && !webhookConfigured)}
+                  disabled={savingWebhook || !newWebhookUrl.trim() || webhooks.length >= maxWebhooks}
                   className="btn-primary w-full justify-center text-xs disabled:opacity-45"
                 >
-                  <Save className="h-3.5 w-3.5" />
-                  {savingWebhook ? "Saving…" : "Save"}
+                  <Plus className="h-3.5 w-3.5" />
+                  {savingWebhook ? "Adding…" : "Add"}
                 </button>
               </div>
-            </div>
+            </form>
 
             {webhookMsg && (
               <div className={webhookMsg.kind === "ok" ? "text-emerald-400" : "text-rose-400"}>
                 {webhookMsg.text}
               </div>
             )}
-          </form>
+          </div>
         )}
 
         {alertTestMsg && (

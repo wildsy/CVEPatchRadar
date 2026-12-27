@@ -6,6 +6,8 @@ import { assertSafeOutboundUrl } from "./security";
 
 export const WEBHOOK_URL_SETTING_KEY = "alert_webhook_url_enc";
 export const WEBHOOK_TYPE_SETTING_KEY = "alert_webhook_type";
+export const WEBHOOKS_SETTING_KEY = "alert_webhooks_enc";
+export const MAX_WEBHOOKS = 10;
 
 export const ALERT_EVENT_OPTIONS = [
   { key: "patch_tuesday", label: "Patch Tuesday Releases", description: "New monthly MSRC Patch Tuesday cycle rollup" },
@@ -129,6 +131,191 @@ export function detectWebhookType(url: string, override?: string | null): Webhoo
   return "generic";
 }
 
+export interface StoredWebhookRecord {
+  id: string;
+  label: string;
+  urlEnc: string;
+  configuredType: WebhookTypePreference;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface ResolvedWebhookEntry {
+  id: string;
+  label: string;
+  url: string;
+  type: WebhookType;
+  configuredType: WebhookTypePreference;
+  maskedUrl: string;
+  enabled: boolean;
+  source: "settings" | "env";
+  createdAt: string;
+}
+
+export interface PublicWebhookDTO {
+  id: string;
+  label: string;
+  type: WebhookType;
+  configuredType: WebhookTypePreference;
+  maskedUrl: string;
+  enabled: boolean;
+  source: "settings" | "env";
+  createdAt: string;
+}
+
+function normalizeWebhookTypePref(raw?: string | null): WebhookTypePreference {
+  const s = raw?.trim().toLowerCase();
+  if (
+    s === "discord" ||
+    s === "slack" ||
+    s === "teams" ||
+    s === "telegram" ||
+    s === "generic"
+  ) {
+    return s;
+  }
+  return "auto";
+}
+
+function defaultLabelForType(type: WebhookType, index: number): string {
+  const map: Record<WebhookType, string> = {
+    telegram: "Telegram Bot",
+    discord: "Discord Webhook",
+    slack: "Slack Webhook",
+    teams: "Microsoft Teams",
+    generic: "Webhook",
+  };
+  return index === 0 ? map[type] : `${map[type]} ${index + 1}`;
+}
+
+export async function loadStoredWebhookRecords(): Promise<StoredWebhookRecord[]> {
+  const db = await getDb();
+  const rows = await db
+    .select()
+    .from(settings)
+    .where(
+      inArray(settings.key, [
+        WEBHOOKS_SETTING_KEY,
+        WEBHOOK_URL_SETTING_KEY,
+        WEBHOOK_TYPE_SETTING_KEY,
+      ])
+    );
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  const rawList = map.get(WEBHOOKS_SETTING_KEY);
+  if (rawList) {
+    try {
+      const parsed = JSON.parse(rawList) as StoredWebhookRecord[];
+      if (Array.isArray(parsed)) {
+        return parsed.filter((r) => r && typeof r.id === "string" && typeof r.urlEnc === "string");
+      }
+    } catch {
+      // Fall through to legacy single-webhook key
+    }
+  }
+
+  // Seamless backward compatibility with previously saved single webhook
+  const legacyEnc = map.get(WEBHOOK_URL_SETTING_KEY);
+  if (legacyEnc) {
+    return [
+      {
+        id: "wh-legacy",
+        label: "Primary Webhook",
+        urlEnc: legacyEnc,
+        configuredType: normalizeWebhookTypePref(map.get(WEBHOOK_TYPE_SETTING_KEY)),
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+  }
+  return [];
+}
+
+export async function saveStoredWebhookRecords(records: StoredWebhookRecord[]): Promise<void> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await db
+    .insert(settings)
+    .values({
+      key: WEBHOOKS_SETTING_KEY,
+      value: JSON.stringify(records.slice(0, MAX_WEBHOOKS)),
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: {
+        value: JSON.stringify(records.slice(0, MAX_WEBHOOKS)),
+        updatedAt: now,
+      },
+    });
+  // Clean up legacy single-webhook keys once migrated into the list
+  await db.delete(settings).where(eq(settings.key, WEBHOOK_URL_SETTING_KEY));
+  await db.delete(settings).where(eq(settings.key, WEBHOOK_TYPE_SETTING_KEY));
+}
+
+export async function resolveAllWebhooks(): Promise<ResolvedWebhookEntry[]> {
+  const entries: ResolvedWebhookEntry[] = [];
+  try {
+    const records = await loadStoredWebhookRecords();
+    records.forEach((rec, idx) => {
+      const url = decryptWebhookUrl(rec.urlEnc);
+      if (!url) return;
+      const type = detectWebhookType(url, rec.configuredType === "auto" ? null : rec.configuredType);
+      entries.push({
+        id: rec.id,
+        label: rec.label?.trim() || defaultLabelForType(type, idx),
+        url,
+        type,
+        configuredType: rec.configuredType,
+        maskedUrl: maskWebhookUrl(url),
+        enabled: rec.enabled !== false,
+        source: "settings",
+        createdAt: rec.createdAt || new Date().toISOString(),
+      });
+    });
+  } catch {
+    // Non-fatal: still include env var webhook if present
+  }
+
+  const envUrl = process.env.ALERT_WEBHOOK_URL?.trim();
+  if (envUrl) {
+    const envPref = normalizeWebhookTypePref(process.env.ALERT_WEBHOOK_TYPE);
+    const type = detectWebhookType(envUrl, envPref === "auto" ? null : envPref);
+    entries.push({
+      id: "env-webhook",
+      label: "Environment Variable",
+      url: envUrl,
+      type,
+      configuredType: envPref,
+      maskedUrl: maskWebhookUrl(envUrl),
+      enabled: true,
+      source: "env",
+      createdAt: "",
+    });
+  }
+
+  return entries;
+}
+
+export function toPublicWebhookDTO(entry: ResolvedWebhookEntry): PublicWebhookDTO {
+  return {
+    id: entry.id,
+    label: entry.label,
+    type: entry.type,
+    configuredType: entry.configuredType,
+    maskedUrl: entry.maskedUrl,
+    enabled: entry.enabled,
+    source: entry.source,
+    createdAt: entry.createdAt,
+  };
+}
+
+export async function clearSavedWebhookSettings(): Promise<void> {
+  const db = await getDb();
+  await db.delete(settings).where(eq(settings.key, WEBHOOKS_SETTING_KEY));
+  await db.delete(settings).where(eq(settings.key, WEBHOOK_URL_SETTING_KEY));
+  await db.delete(settings).where(eq(settings.key, WEBHOOK_TYPE_SETTING_KEY));
+}
+
 export interface ResolvedWebhookConfig {
   configured: boolean;
   url: string | null;
@@ -138,74 +325,28 @@ export interface ResolvedWebhookConfig {
   source: "settings" | "env" | null;
 }
 
-/** Resolves webhook configuration: encrypted DB settings take precedence over env vars. */
+/** Resolves the first enabled webhook (kept for backward compatibility). */
 export async function resolveWebhookConfig(): Promise<ResolvedWebhookConfig> {
-  try {
-    const db = await getDb();
-    const rows = await db
-      .select()
-      .from(settings)
-      .where(inArray(settings.key, [WEBHOOK_URL_SETTING_KEY, WEBHOOK_TYPE_SETTING_KEY]));
-    const map = new Map(rows.map((r) => [r.key, r.value]));
-    const savedTypeRaw = map.get(WEBHOOK_TYPE_SETTING_KEY)?.trim().toLowerCase();
-    const savedType: WebhookTypePreference =
-      savedTypeRaw === "discord" ||
-      savedTypeRaw === "slack" ||
-      savedTypeRaw === "teams" ||
-      savedTypeRaw === "telegram" ||
-      savedTypeRaw === "generic"
-        ? savedTypeRaw
-        : "auto";
-    const dbUrl = decryptWebhookUrl(map.get(WEBHOOK_URL_SETTING_KEY));
-    if (dbUrl) {
-      return {
-        configured: true,
-        url: dbUrl,
-        type: detectWebhookType(dbUrl, savedType === "auto" ? null : savedType),
-        configuredType: savedType,
-        maskedUrl: maskWebhookUrl(dbUrl),
-        source: "settings",
-      };
-    }
-  } catch {
-    // Fall through to env vars if DB lookup fails transiently
-  }
-
-  const envUrl = process.env.ALERT_WEBHOOK_URL?.trim();
-  if (envUrl) {
-    const envTypeRaw = process.env.ALERT_WEBHOOK_TYPE?.trim().toLowerCase();
-    const envType: WebhookTypePreference =
-      envTypeRaw === "discord" ||
-      envTypeRaw === "slack" ||
-      envTypeRaw === "teams" ||
-      envTypeRaw === "telegram" ||
-      envTypeRaw === "generic"
-        ? envTypeRaw
-        : "auto";
+  const all = await resolveAllWebhooks();
+  const first = all.find((w) => w.enabled) ?? all[0];
+  if (!first) {
     return {
-      configured: true,
-      url: envUrl,
-      type: detectWebhookType(envUrl, envType === "auto" ? null : envType),
-      configuredType: envType,
-      maskedUrl: maskWebhookUrl(envUrl),
-      source: "env",
+      configured: false,
+      url: null,
+      type: null,
+      configuredType: "auto",
+      maskedUrl: null,
+      source: null,
     };
   }
-
   return {
-    configured: false,
-    url: null,
-    type: null,
-    configuredType: "auto",
-    maskedUrl: null,
-    source: null,
+    configured: first.enabled,
+    url: first.url,
+    type: first.type,
+    configuredType: first.configuredType,
+    maskedUrl: first.maskedUrl,
+    source: first.source,
   };
-}
-
-export async function clearSavedWebhookSettings(): Promise<void> {
-  const db = await getDb();
-  await db.delete(settings).where(eq(settings.key, WEBHOOK_URL_SETTING_KEY));
-  await db.delete(settings).where(eq(settings.key, WEBHOOK_TYPE_SETTING_KEY));
 }
 
 function escapeHtml(s: string): string {
@@ -361,6 +502,104 @@ export async function sendAlertWebhook(params: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export interface AlertFanOutResult {
+  sent: boolean;
+  skipped: boolean;
+  sentCount: number;
+  failedCount: number;
+  skippedCount: number;
+  totalEnabled: number;
+  reason: string;
+  results: Array<{
+    id: string;
+    label: string;
+    type: WebhookType;
+    sent: boolean;
+    skipped: boolean;
+    reason: string;
+  }>;
+}
+
+/**
+ * Sends one lightweight bundled digest to ALL enabled webhooks in parallel.
+ * Per-webhook SSRF DNS check, no redirects, 4s timeout.
+ */
+export async function sendAlertWebhooks(params: {
+  title: string;
+  lines: string[];
+  meta?: Record<string, unknown>;
+  targets?: ResolvedWebhookEntry[];
+}): Promise<AlertFanOutResult> {
+  const all = params.targets ?? (await resolveAllWebhooks()).filter((w) => w.enabled);
+  if (all.length === 0) {
+    return {
+      sent: false,
+      skipped: true,
+      sentCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      totalEnabled: 0,
+      reason: "No enabled webhooks configured.",
+      results: [],
+    };
+  }
+  if (params.lines.length === 0) {
+    return {
+      sent: false,
+      skipped: true,
+      sentCount: 0,
+      failedCount: 0,
+      skippedCount: all.length,
+      totalEnabled: all.length,
+      reason: "No matching alert events.",
+      results: [],
+    };
+  }
+
+  const settled = await Promise.all(
+    all.map(async (wh) => {
+      const r = await sendAlertWebhook({
+        title: params.title,
+        lines: params.lines,
+        meta: params.meta,
+        resolved: {
+          configured: true,
+          url: wh.url,
+          type: wh.type,
+          configuredType: wh.configuredType,
+          maskedUrl: wh.maskedUrl,
+          source: wh.source,
+        },
+      });
+      return {
+        id: wh.id,
+        label: wh.label,
+        type: wh.type,
+        ...r,
+      };
+    })
+  );
+
+  const sentCount = settled.filter((r) => r.sent).length;
+  const skippedCount = settled.filter((r) => r.skipped && !r.sent).length;
+  const failedCount = settled.filter((r) => !r.sent && !r.skipped).length;
+  const parts: string[] = [];
+  if (sentCount > 0) parts.push(`${sentCount} delivered`);
+  if (failedCount > 0) parts.push(`${failedCount} failed`);
+  if (skippedCount > 0) parts.push(`${skippedCount} skipped`);
+
+  return {
+    sent: sentCount > 0,
+    skipped: sentCount === 0 && failedCount === 0,
+    sentCount,
+    failedCount,
+    skippedCount,
+    totalEnabled: all.length,
+    reason: parts.length > 0 ? `Webhooks: ${parts.join(", ")}.` : "No webhooks delivered.",
+    results: settled,
+  };
 }
 
 export interface AlertCandidate {

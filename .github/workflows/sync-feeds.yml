@@ -26,23 +26,40 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check required DATABASE_URL secret
+        id: check_env
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::warning title=Missing DATABASE_URL::DATABASE_URL secret is not configured in GitHub Actions (Settings -> Secrets and variables -> Actions). Skipping scheduled sync."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup Node.js 22
+        if: steps.check_env.outputs.configured == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
 
       - name: Ensure bzip2 is available
+        if: steps.check_env.outputs.configured == 'true'
         run: which bzip2 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends bzip2)
 
       - name: Install dependencies
+        if: steps.check_env.outputs.configured == 'true'
         run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 
       - name: Run multi-vendor CVE sync into Neon Postgres
+        if: steps.check_env.outputs.configured == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
           VULDB_API_KEY: ${{ secrets.VULDB_API_KEY }}
+          TOTP_ENCRYPTION_KEY: ${{ secrets.TOTP_ENCRYPTION_KEY }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
           ALERT_WEBHOOK_TYPE: ${{ secrets.ALERT_WEBHOOK_TYPE }}
           SYNC_WINDOW_DAYS: ${{ github.event.inputs.window_days || '90' }}

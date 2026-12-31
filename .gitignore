@@ -9,6 +9,7 @@ data
 !.env.example
 npm-debug.log*
 next-env.d.ts
+tsconfig.tsbuildinfo
 .vercel
 brag-output/
 assets/

@@ -4,6 +4,41 @@ import type { RawFetchedAdvisory } from "./msrc";
 
 const PG_SECURITY_URL = "https://www.postgresql.org/support/security/";
 
+async function fetchPgReleaseDate(url: string): Promise<string | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { "User-Agent": "CVEPatchRadar/1.0", Accept: "text/html" },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    // Match ISO date (2026-11-12) or month name date (November 19, 2026) inside main content
+    const mainIdx = html.search(/<div[^>]+id=["']pgContentWrap["']/i);
+    const body = mainIdx >= 0 ? html.slice(mainIdx, mainIdx + 6000) : html;
+    const isoDates = body.match(/\b(20\d{2}-\d{2}-\d{2})\b/g) ?? [];
+    if (isoDates.length > 0) {
+      const earliest = [...isoDates].sort()[0];
+      const dt = new Date(`${earliest}T00:00:00.000Z`);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+    }
+    const textDate = body.match(
+      /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+20\d{2}\b/i
+    );
+    if (textDate) {
+      const dt = new Date(textDate[0]);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetches official PostgreSQL security advisories (PG 15/16/17/18).
  * Tracks upstream PostgreSQL CVEs that directly inform EDB Postgres patching.
@@ -34,7 +69,14 @@ export async function fetchPostgreSqlAdvisories(
   // Parse table rows from postgresql.org/support/security/
   const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
   const cellRe = /<td[^>]*>([\s\S]*?)<\/td>/gi;
-  const results: RawFetchedAdvisory[] = [];
+  const drafts: Array<{
+    cve: string;
+    affected: string;
+    fixed: string;
+    cvss: number | null;
+    desc: string;
+    sourceUrl: string;
+  }> = [];
 
   let rowMatch: RegExpExecArray | null;
   while ((rowMatch = rowRe.exec(html)) !== null) {
@@ -68,29 +110,46 @@ export async function fetchPostgreSqlAdvisories(
         : `https://www.postgresql.org${hrefMatch[1]}`
       : `https://www.postgresql.org/support/security/${cve}/`;
 
-    results.push({
-      externalId: `PG-${cve}`,
-      vendor: "edb",
-      customVendorName: "PostgreSQL / EDB",
-      title: `PostgreSQL Security: ${desc.slice(0, 120)} (${cve})`,
-      summary: `${desc} — Upstream PostgreSQL advisory applicable to PostgreSQL / EDB Postgres clusters. Affected: ${affected || "see advisory"}. Fixed: ${fixed || "see advisory"}.`,
-      severity: normalizeSeverity(undefined, cvss),
-      cvssScore: cvss !== null && !Number.isNaN(cvss) ? cvss : null,
-      cves: [cve],
-      affectedProducts: affected
-        ? affected.split(",").map((s) => `PostgreSQL ${s.trim()}`).slice(0, 6)
-        : ["PostgreSQL 15/16/17/18"],
-      affectedPackages: ["postgresql-server", "edb-as-server"],
-      kbId: cve,
-      patchVersion: fixed || null,
-      rebootRequired: false,
-      publishedAt: new Date().toISOString(),
-      sourceUrl,
-      sourceType: "live",
-      tenableUrl: buildTenableLookupUrl(cve),
-    });
+    drafts.push({ cve, affected, fixed, cvss, desc, sourceUrl });
+    if (drafts.length >= 30) break;
+  }
 
-    if (results.length >= 30) break;
+  // Fetch authoritative release dates from each PostgreSQL security advisory page
+  const results: RawFetchedAdvisory[] = [];
+  const concurrency = 5;
+  for (let i = 0; i < drafts.length; i += concurrency) {
+    const batch = drafts.slice(i, i + concurrency);
+    const dates = await Promise.all(
+      batch.map((d) => fetchPgReleaseDate(d.sourceUrl))
+    );
+    batch.forEach((d, idx) => {
+      const realDate = dates[idx];
+      if (!realDate) return; // Never fabricate publish dates with new Date()
+      results.push({
+        externalId: `PG-${d.cve}`,
+        vendor: "edb",
+        customVendorName: "PostgreSQL / EDB",
+        title: `PostgreSQL Security: ${d.desc.slice(0, 120)} (${d.cve})`,
+        summary: `${d.desc} — Upstream PostgreSQL advisory applicable to PostgreSQL / EDB Postgres clusters. Affected: ${d.affected || "see advisory"}. Fixed: ${d.fixed || "see advisory"}.`,
+        severity: normalizeSeverity(undefined, d.cvss),
+        cvssScore: d.cvss !== null && !Number.isNaN(d.cvss) ? d.cvss : null,
+        cves: [d.cve],
+        affectedProducts: d.affected
+          ? d.affected.split(",").map((s) => `PostgreSQL ${s.trim()}`).slice(0, 6)
+          : ["PostgreSQL 15/16/17/18"],
+        affectedPackages: ["postgresql-server", "edb-as-server"],
+        kbId: d.cve,
+        patchVersion: d.fixed || null,
+        rebootRequired: false,
+        publishedAt: realDate,
+        // PostgreSQL advisory release date is the patch date; CVE.org / NVD fills cvePublishedAt
+        cvePublishedAt: null,
+        patchPublishedAt: realDate,
+        sourceUrl: d.sourceUrl,
+        sourceType: "live",
+        tenableUrl: buildTenableLookupUrl(d.cve),
+      });
+    });
   }
 
   return results;

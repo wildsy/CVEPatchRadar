@@ -107,7 +107,8 @@ export async function fetchDebianAdvisories(
       patchVersion: pkg ? `${pkg} (apt upgrade)` : null,
       rebootRequired: pkg ? /^linux|kernel|glibc/i.test(pkg) : false,
       publishedAt,
-      cvePublishedAt: publishedAt,
+      // Debian <dc:date> is the DSA patch release date, NOT the CVE publish date
+      cvePublishedAt: null,
       patchPublishedAt: publishedAt,
       sourceUrl: trackerUrl || linkRaw || null,
       sourceType: "live",

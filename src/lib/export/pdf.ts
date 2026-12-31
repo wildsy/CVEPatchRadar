@@ -239,7 +239,7 @@ export function renderPdfAssessment(b: AssessmentBundle): Promise<Buffer> {
 
     // Metadata 2x2 grid
     const metaItems: Array<[string, string]> = [
-      ["CVE Published", formatDate(a.cvePublishedAt || a.publishedAt)],
+      ["CVE Published", a.cvePublishedAt ? formatDate(a.cvePublishedAt) : a.cves.length > 1 ? "Multi-CVE (see list)" : "Pending CNA / NVD"],
       ["Patch / KB Published", a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"],
       ["Reboot Required", a.rebootRequired ? "Yes" : "No / Service Restart"],
       ["Triage Status", a.triageStatus],

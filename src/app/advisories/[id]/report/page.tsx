@@ -170,7 +170,13 @@ function PrintableReportContent() {
             <div className="grid grid-cols-2 gap-x-6 gap-y-2 rounded-lg border border-[#E2E8F0] p-4 text-[12px]">
               <div>
                 <span className="font-semibold text-[#64748B]">CVE Published: </span>
-                <span>{formatDate(a.cvePublishedAt || a.publishedAt)}</span>
+                <span>
+            {a.cvePublishedAt
+              ? formatDate(a.cvePublishedAt)
+              : a.cves.length > 1
+              ? "Multi-CVE (see list)"
+              : "Pending CNA / NVD"}
+          </span>
               </div>
               <div>
                 <span className="font-semibold text-[#64748B]">Patch / KB Published: </span>

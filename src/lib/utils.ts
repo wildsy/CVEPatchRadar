@@ -166,7 +166,7 @@ export function mapRowToAdvisory(row: Record<string, unknown>): AdvisoryDTO {
     patchVersion: (row.patchVersion as string) ?? null,
     rebootRequired: Boolean(row.rebootRequired),
     publishedAt: String(row.publishedAt),
-    cvePublishedAt: (row.cvePublishedAt as string) ?? (String(row.publishedAt) || null),
+    cvePublishedAt: (row.cvePublishedAt as string) ?? null,
     patchPublishedAt: (row.patchPublishedAt as string) ?? null,
     updatedAt: String(row.updatedAt),
     sourceUrl: (row.sourceUrl as string) ?? null,

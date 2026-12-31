@@ -77,17 +77,18 @@ async function upsertAdvisories(
       const nextSeverity = (
         r.severity !== "Unknown" ? r.severity : existing.severity
       ) as Severity;
-      const nextPublishedAt =
-        r.cvePublishedAt ?? r.publishedAt ?? existing.publishedAt;
-      const publishedChanged =
-        Boolean(nextPublishedAt) && nextPublishedAt !== existing.publishedAt;
-
       const existingEnr = safeJsonParse<AdvisoryEnrichment>(existing.enrichmentJson, {});
       const mergedCwes = Array.from(
         new Set([...(existingEnr.cwes ?? []), ...(r.enrichment?.cwes ?? [])])
       );
       const mergedEnr: AdvisoryEnrichment = {
         ...existingEnr,
+        ...(r.enrichment?.cveOrgPublished
+          ? { cveOrgPublished: r.enrichment.cveOrgPublished }
+          : {}),
+        ...(r.enrichment?.nvdPublished
+          ? { nvdPublished: r.enrichment.nvdPublished }
+          : {}),
         ...(r.enrichment?.cvssVector ? { cvssVector: r.enrichment.cvssVector } : {}),
         ...(r.enrichment?.cvssTemporalScore != null
           ? { cvssTemporalScore: r.enrichment.cvssTemporalScore }
@@ -98,6 +99,22 @@ async function upsertAdvisories(
         ...(mergedCwes.length > 0 ? { cwes: mergedCwes } : {}),
       };
 
+      // Authoritative single-CVE date precedence: CVE.org (CNA) -> NVD -> explicit vendor CVE date
+      const authoritativeCveDate =
+        mergedCves.length === 1
+          ? mergedEnr.cveOrgPublished ?? mergedEnr.nvdPublished ?? r.cvePublishedAt ?? null
+          : r.cvePublishedAt ?? null;
+      const nextCvePublishedAt =
+        authoritativeCveDate !== null
+          ? authoritativeCveDate
+          : existing.cvePublishedAt;
+      const nextPublishedAt =
+        mergedCves.length === 1 && authoritativeCveDate
+          ? authoritativeCveDate
+          : r.publishedAt ?? existing.publishedAt;
+      const publishedChanged =
+        Boolean(nextPublishedAt) && nextPublishedAt !== existing.publishedAt;
+
       await db
         .update(advisories)
         .set({
@@ -105,7 +122,10 @@ async function upsertAdvisories(
           summary: r.summary || existing.summary,
           customVendorName: r.customVendorName ?? existing.customVendorName,
           severity: nextSeverity,
-          cvssScore: r.cvssScore ?? existing.cvssScore,
+          cvssScore:
+            existingEnr.nvdStatus && existing.cvssScore !== null
+              ? existing.cvssScore
+              : r.cvssScore ?? existing.cvssScore,
           enrichmentJson: JSON.stringify(mergedEnr),
           cvesJson: JSON.stringify(mergedCves),
           affectedProductsJson:
@@ -124,8 +144,7 @@ async function upsertAdvisories(
           patchVersion: r.patchVersion ?? existing.patchVersion,
           rebootRequired: r.rebootRequired || existing.rebootRequired,
           publishedAt: nextPublishedAt,
-          cvePublishedAt:
-            r.cvePublishedAt ?? r.publishedAt ?? existing.cvePublishedAt,
+          cvePublishedAt: nextCvePublishedAt,
           patchPublishedAt: r.patchPublishedAt ?? existing.patchPublishedAt,
           slaDueDate:
             publishedChanged && existing.triageStatus === "New"
@@ -152,7 +171,10 @@ async function upsertAdvisories(
           customVendorName: r.customVendorName ?? existing.customVendorName,
           title: r.title,
           severity: nextSeverity,
-          cvssScore: r.cvssScore ?? existing.cvssScore,
+          cvssScore:
+            existingEnr.nvdStatus && existing.cvssScore !== null
+              ? existing.cvssScore
+              : r.cvssScore ?? existing.cvssScore,
           epssScore: existing.epssScore,
           isKev: true,
           isNew: true,
@@ -179,7 +201,8 @@ async function upsertAdvisories(
         patchVersion: r.patchVersion,
         rebootRequired: r.rebootRequired,
         publishedAt: r.cvePublishedAt ?? r.publishedAt,
-        cvePublishedAt: r.cvePublishedAt ?? r.publishedAt,
+        // Keep null when vendor only provided a patch/advisory date (wait for authoritative CNA/NVD)
+        cvePublishedAt: r.cvePublishedAt === undefined ? null : r.cvePublishedAt,
         patchPublishedAt: r.patchPublishedAt ?? null,
         updatedAt: now,
         sourceUrl: cleanSourceUrl,
@@ -654,6 +677,15 @@ export async function runHybridSync(options?: {
           cwes: Array.from(new Set([...(cur.cwes ?? []), ...hit.cwes])),
           cpeCount: hit.cpeCount || cur.cpeCount,
         };
+        const authoritative =
+          cves.length === 1
+            ? nextEnr.cveOrgPublished ?? nextEnr.nvdPublished ?? row.cvePublishedAt
+            : row.cvePublishedAt;
+        const nextPublishedAt =
+          cves.length === 1 && authoritative ? authoritative : row.publishedAt;
+        const dateFixed =
+          Boolean(nextPublishedAt) &&
+          nextPublishedAt.slice(0, 10) !== row.publishedAt.slice(0, 10);
         await db
           .update(advisories)
           .set({
@@ -663,11 +695,42 @@ export async function runHybridSync(options?: {
               row.severity === "Unknown" && hit.severity
                 ? hit.severity
                 : row.severity,
-            cvePublishedAt: row.cvePublishedAt ?? hit.published,
+            publishedAt: nextPublishedAt,
+            cvePublishedAt: authoritative,
+            slaDueDate:
+              dateFixed && row.triageStatus === "New"
+                ? computeSlaDueDate(nextPublishedAt, row.severity as Severity, cfg)
+                : row.slaDueDate,
             updatedAt: now,
           })
           .where(eq(advisories.id, row.id));
         updated++;
+      }
+
+      // Self-heal any previously stored single-CVE advisories that already carry authoritative NVD/CNA dates
+      for (const row of allRows) {
+        const cves = safeJsonParse<string[]>(row.cvesJson, []);
+        if (cves.length !== 1) continue;
+        const cur = safeJsonParse<AdvisoryEnrichment>(row.enrichmentJson, {});
+        const authDate = cur.cveOrgPublished ?? cur.nvdPublished ?? null;
+        if (!authDate) continue;
+        const needsFix =
+          !row.cvePublishedAt ||
+          row.cvePublishedAt.slice(0, 10) !== authDate.slice(0, 10) ||
+          row.publishedAt.slice(0, 10) !== authDate.slice(0, 10);
+        if (!needsFix) continue;
+        await db
+          .update(advisories)
+          .set({
+            publishedAt: authDate,
+            cvePublishedAt: authDate,
+            slaDueDate:
+              row.triageStatus === "New"
+                ? computeSlaDueDate(authDate, row.severity as Severity, cfg)
+                : row.slaDueDate,
+            updatedAt: now,
+          })
+          .where(eq(advisories.id, row.id));
       }
 
       const res: SyncResultSummary = {
@@ -734,12 +797,26 @@ export async function runHybridSync(options?: {
               : cur.cveOrgAffected,
           cwes: Array.from(new Set([...(cur.cwes ?? []), ...hit.cwes])),
         };
+        const authoritative =
+          cves.length === 1
+            ? nextEnr.cveOrgPublished ?? nextEnr.nvdPublished ?? row.cvePublishedAt
+            : row.cvePublishedAt;
+        const nextPublishedAt =
+          cves.length === 1 && authoritative ? authoritative : row.publishedAt;
+        const dateFixed =
+          Boolean(nextPublishedAt) &&
+          nextPublishedAt.slice(0, 10) !== row.publishedAt.slice(0, 10);
         await db
           .update(advisories)
           .set({
             enrichmentJson: JSON.stringify(nextEnr),
             cvssScore: row.cvssScore ?? hit.cvssScore,
-            cvePublishedAt: row.cvePublishedAt ?? hit.datePublished,
+            publishedAt: nextPublishedAt,
+            cvePublishedAt: authoritative,
+            slaDueDate:
+              dateFixed && row.triageStatus === "New"
+                ? computeSlaDueDate(nextPublishedAt, row.severity as Severity, cfg)
+                : row.slaDueDate,
             updatedAt: now,
           })
           .where(eq(advisories.id, row.id));

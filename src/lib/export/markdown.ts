@@ -35,7 +35,7 @@ export function renderMarkdownAssessment(b: AssessmentBundle): string {
   lines.push(`| **EPSS Probability** | ${a.epssScore !== null ? `${(a.epssScore * 100).toFixed(1)}% (P${Math.round((a.epssPercentile ?? 0) * 100)})` : "N/A"} |`);
   lines.push(`| **CISA KEV Status** | ${a.isKev ? `**YES** (Added: ${a.kevDateAdded ?? "—"}, Due: ${a.kevDueDate ?? "—"}, Ransomware: ${a.kevRansomware ?? "Unknown"})` : "No"} |`);
   lines.push(`| **Reboot Required** | ${a.rebootRequired ? "Yes" : "No / Service Restart"} |`);
-  lines.push(`| **CVE Published Date** | ${formatDate(a.cvePublishedAt || a.publishedAt)} |`);
+  lines.push(`| **CVE Published Date** | ${a.cvePublishedAt ? formatDate(a.cvePublishedAt) : a.cves.length > 1 ? "Multi-CVE (see list)" : "Pending CNA / NVD"} |`);
   lines.push(`| **Patch / KB Published Date** | ${a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"} |`);
   lines.push(`| **Triage Status** | ${a.triageStatus} |`);
   lines.push(`| **SLA Status** | ${b.slaSummary} |`);

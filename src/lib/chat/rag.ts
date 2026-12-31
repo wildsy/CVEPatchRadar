@@ -107,7 +107,7 @@ export async function answerAdminRag(params: {
       cwes: a.enrichment?.cwes ?? [],
       epss: a.epssScore,
       kev: a.isKev,
-      cvePublished: formatDate(a.cvePublishedAt || a.publishedAt),
+      cvePublished: a.cvePublishedAt ? formatDate(a.cvePublishedAt) : a.cves.length > 1 ? "Multi-CVE" : "Pending CNA/NVD",
       patchPublished: a.patchPublishedAt ? formatDate(a.patchPublishedAt) : null,
       remediations: rems || "None published",
       summary: a.summary.slice(0, 280),

@@ -278,7 +278,11 @@ function AdvisoryDetailContent() {
           <div>
             <div className="text-[10px] uppercase tracking-wider text-fg-subtle">CVE Published</div>
             <div className="text-sm font-medium text-fg">
-              {formatDate(advisory.cvePublishedAt || advisory.publishedAt)}
+              {advisory.cvePublishedAt
+                ? formatDate(advisory.cvePublishedAt)
+                : advisory.cves.length > 1
+                ? "Multi-CVE (see list)"
+                : "Pending CNA / NVD"}
             </div>
           </div>
           <div>
@@ -286,8 +290,6 @@ function AdvisoryDetailContent() {
             <div className="text-sm font-medium text-fg">
               {advisory.patchPublishedAt
                 ? formatDate(advisory.patchPublishedAt)
-                : advisory.remediations.length > 0
-                ? formatDate(advisory.cvePublishedAt || advisory.publishedAt)
                 : "Not published"}
             </div>
           </div>

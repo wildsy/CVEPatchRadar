@@ -232,7 +232,7 @@ export function buildPatchAdvisoryAssessment(
         cvssScore: a.cvssScore,
         epssScore: a.epssScore,
         isKev: a.isKev,
-        cvePublishedAt: a.cvePublishedAt || a.publishedAt,
+        cvePublishedAt: a.cvePublishedAt ?? null,
       });
     }
   }

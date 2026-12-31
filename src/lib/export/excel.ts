@@ -129,7 +129,7 @@ export async function renderExcelAssessment(b: AssessmentBundle): Promise<Buffer
 
   addSectionHeader(ws, "ASSESSMENT DETAILS");
   const details: Array<[string, string, string, string]> = [
-    ["Product & Versions", `${b.productLabel}${b.versionChips.length ? ` (${b.versionChips.join(", ")})` : ""}`, "CVE Published Date", formatDate(a.cvePublishedAt || a.publishedAt)],
+    ["Product & Versions", `${b.productLabel}${b.versionChips.length ? ` (${b.versionChips.join(", ")})` : ""}`, "CVE Published Date", a.cvePublishedAt ? formatDate(a.cvePublishedAt) : a.cves.length > 1 ? "Multi-CVE (see list)" : "Pending CNA / NVD"],
     [b.patchScopeLabel, b.patchRefSummary, "Patch / KB Published", a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"],
     ["Triage Status", a.triageStatus, "Reboot Required", a.rebootRequired ? "Yes" : "No / Service Restart"],
     ["Assignee / Team", a.assignee || "Unassigned", "SLA Posture", b.slaSummary],

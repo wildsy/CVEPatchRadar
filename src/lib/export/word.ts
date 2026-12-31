@@ -316,7 +316,7 @@ export async function renderWordAssessment(b: AssessmentBundle): Promise<Buffer>
   children.push(new Paragraph({ spacing: { after: 80 }, children: [] }));
 
   const metaRows: Array<[string, string, string, string]> = [
-    ["CVE Published", formatDate(a.cvePublishedAt || a.publishedAt), "Patch / KB Published", a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"],
+    ["CVE Published", a.cvePublishedAt ? formatDate(a.cvePublishedAt) : a.cves.length > 1 ? "Multi-CVE (see list)" : "Pending CNA / NVD", "Patch / KB Published", a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"],
     ["Reboot Required", a.rebootRequired ? "Yes" : "No / Service Restart", "Triage Status", a.triageStatus],
     [b.patchScopeLabel, b.patchRefSummary, "SLA Posture", b.slaSummary],
     ["Referenced CVEs", a.cves.join(", ") || "—", "Data Source", a.sourceType.toUpperCase()],

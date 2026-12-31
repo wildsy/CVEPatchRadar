@@ -54,7 +54,7 @@ export async function answerDeterministicGuest(questionRaw: string): Promise<Cha
     const lines = [
       `${targetCve} — ${a.title}`,
       `Severity: ${a.severity} · CVSS: ${a.cvssScore?.toFixed(1) ?? "N/A"} · EPSS: ${a.epssScore != null ? `${(a.epssScore * 100).toFixed(1)}%` : "N/A"} · CISA KEV: ${a.isKev ? "EXPLOITED" : "No"}`,
-      `CVE Published: ${formatDate(a.cvePublishedAt || a.publishedAt)} · Patch / KB Published: ${a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"}`,
+      `CVE Published: ${a.cvePublishedAt ? formatDate(a.cvePublishedAt) : a.cves.length > 1 ? "Multi-CVE" : "Pending CNA/NVD"} · Patch / KB Published: ${a.patchPublishedAt ? formatDate(a.patchPublishedAt) : "Not published yet"}`,
       kbList.length > 1
         ? `Applicable patches (${kbList.length}): ${kbList.slice(0, 6).join(", ")}${kbList.length > 6 ? "…" : ""} (verify per OS in the matrix).`
         : kbList.length === 1

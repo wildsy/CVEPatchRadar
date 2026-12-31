@@ -160,7 +160,8 @@ export async function fetchOracleElsaAdvisories(
       patchVersion: externalId,
       rebootRequired: isKernel,
       publishedAt,
-      cvePublishedAt: publishedAt,
+      // OVAL <issued> date is the ELSA patch release date, NOT the CVE publish date
+      cvePublishedAt: null,
       patchPublishedAt: publishedAt,
       sourceUrl,
       sourceType: "live",

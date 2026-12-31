@@ -277,8 +277,8 @@ function parseSolarisBulletin(
     const nextStart = i + 1 < headings.length ? headings[i + 1].startIdx : html.length;
     const sectionHtml = html.slice(h.endIdx, nextStart);
     const meta = revMeta.get(h.revNum);
-    const publishedAt =
-      meta?.publishedAt || parseOracleDate(h.dateStr) || "1970-01-01T00:00:00.000Z";
+    const publishedAt = meta?.publishedAt || parseOracleDate(h.dateStr);
+    if (!publishedAt) continue;
     const sruNum = meta?.sruNum ?? null;
 
     // Parse CVE rows in this revision section
@@ -459,10 +459,10 @@ export async function fetchOracleCsafAdvisories(
       const isAlert = slug.startsWith("ALERT-");
       if (isAlert && alertItems.length < 12) {
         alertItems.push({ slug, url, cleanText, cves, isAlert: true });
-      } else if (!isAlert && cpuItems.length < 6) {
+      } else if (!isAlert && cpuItems.length < 12) {
         cpuItems.push({ slug, url, cleanText, cves, isAlert: false });
       }
-      if (cpuItems.length >= 6 && alertItems.length >= 12) break;
+      if (cpuItems.length >= 12 && alertItems.length >= 12) break;
     }
     const alertCandidates = [...alertItems, ...cpuItems];
 
@@ -489,12 +489,8 @@ export async function fetchOracleCsafAdvisories(
               ? cveOrgMeta.datePublished
               : oracleReleaseDate ?? cveOrgMeta.datePublished!;
 
-          if (
-            new Date(effectivePublishedAt).getTime() < cutoff &&
-            byId.size >= 10
-          ) {
-            return;
-          }
+          // Note: keep all capped 12 CPUs + 12 Alerts so older stored ORACLE-CPU* rows
+          // always refresh their real Rev 1 release date instead of keeping stale dates.
 
           const lower = item.cleanText.toLowerCase();
           const products: string[] =
@@ -625,10 +621,10 @@ export async function fetchOracleCsafAdvisories(
 
       const link = getXmlTag(rawItem, "link");
       const pubDateStr = getXmlTag(rawItem, "pubDate");
-      const pubDate = pubDateStr ? new Date(pubDateStr) : new Date();
-      const publishedAt = Number.isNaN(pubDate.getTime())
-        ? new Date().toISOString()
-        : pubDate.toISOString();
+      if (!pubDateStr) continue;
+      const pubDate = new Date(pubDateStr);
+      if (Number.isNaN(pubDate.getTime())) continue;
+      const publishedAt = pubDate.toISOString();
       const desc = stripHtml(getXmlTag(rawItem, "description"));
       const cves = extractCvesFromText(`${title} ${desc}`);
       const isCpu = title.toLowerCase().includes("cpu");
@@ -648,6 +644,9 @@ export async function fetchOracleCsafAdvisories(
         patchVersion: `11.4.${sruNum}`,
         rebootRequired: true,
         publishedAt,
+        // Blog RSS date is the SRU release date, not individual CVE publish date
+        cvePublishedAt: null,
+        patchPublishedAt: publishedAt,
         sourceUrl: link || "https://blogs.oracle.com/solaris/",
         sourceType: "live",
         tenableUrl: cves[0] ? buildTenableLookupUrl(cves[0]) : null,

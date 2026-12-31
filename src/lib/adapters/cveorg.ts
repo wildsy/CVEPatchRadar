@@ -48,7 +48,7 @@ export async function fetchCveOrgRecords(
         .map((c) => c.trim().toUpperCase())
         .filter((c) => /^CVE-\d{4}-\d{4,}$/.test(c))
     )
-  ).slice(0, 15);
+  ).slice(0, 40);
 
   const map = new Map<string, CveOrgEnrichment>();
   const concurrency = 3;

@@ -629,6 +629,14 @@ function AdvisoriesContent() {
                       <td className="px-3 py-3.5 whitespace-nowrap">
                         <div className="font-mono text-[11px] tabular-nums text-fg-muted">
                           {formatDate(a.publishedAt)}
+                          {!a.cvePublishedAt && a.patchPublishedAt && (
+                            <span
+                              title="Patch / advisory release date (CVE publish date pending CNA/NVD or multi-CVE bundle)"
+                              className="ml-1.5 rounded border border-border bg-surface-elevated px-1 py-px font-sans text-[9px] font-medium uppercase tracking-wide text-fg-subtle"
+                            >
+                              Patch
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1">
                           <SlaBadge

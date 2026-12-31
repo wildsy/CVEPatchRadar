@@ -99,7 +99,9 @@ async function upsertAdvisories(
         ...(mergedCwes.length > 0 ? { cwes: mergedCwes } : {}),
       };
 
-      // Authoritative single-CVE date precedence: CVE.org (CNA) -> NVD -> explicit vendor CVE date
+      // Authoritative single-CVE date precedence: CVE.org (CNA) -> NVD -> explicit vendor CVE date.
+      // When a patch-only feed explicitly passes cvePublishedAt: null (ELSA/SRU/DSA/PG/CPU),
+      // clear any stale previously copied patch/sync date unless authoritative CNA/NVD exists.
       const authoritativeCveDate =
         mergedCves.length === 1
           ? mergedEnr.cveOrgPublished ?? mergedEnr.nvdPublished ?? r.cvePublishedAt ?? null
@@ -107,6 +109,8 @@ async function upsertAdvisories(
       const nextCvePublishedAt =
         authoritativeCveDate !== null
           ? authoritativeCveDate
+          : r.cvePublishedAt === null
+          ? null
           : existing.cvePublishedAt;
       const nextPublishedAt =
         mergedCves.length === 1 && authoritativeCveDate
@@ -766,8 +770,17 @@ export async function runHybridSync(options?: {
     try {
       const db = await getDb();
       const allRows = await db.select().from(advisories);
+      // Prioritize single-CVE advisories missing authoritative CVE.org dates (PG, Debian, Oracle Alerts)
+      // plus KEV/unanalyzed records.
       const fallbackCves = [
         ...nvdUnanalyzed,
+        ...allRows
+          .filter((r) => {
+            const cves = safeJsonParse<string[]>(r.cvesJson, []);
+            const enr = safeJsonParse<AdvisoryEnrichment>(r.enrichmentJson, {});
+            return cves.length === 1 && !enr.cveOrgPublished && !r.cvePublishedAt;
+          })
+          .flatMap((r) => safeJsonParse<string[]>(r.cvesJson, [])),
         ...allRows
           .filter((r) => {
             const enr = safeJsonParse<AdvisoryEnrichment>(r.enrichmentJson, {});
@@ -821,6 +834,33 @@ export async function runHybridSync(options?: {
           })
           .where(eq(advisories.id, row.id));
         updated++;
+      }
+
+      // Self-heal any previously stored single-CVE advisories with authoritative CNA/NVD dates
+      // (fixes e.g. DSA-6727-1 where cveOrgPublished=2026-12-10 vs stale patch date 2026-12-21)
+      for (const row of allRows) {
+        const cves = safeJsonParse<string[]>(row.cvesJson, []);
+        if (cves.length !== 1) continue;
+        const cur = safeJsonParse<AdvisoryEnrichment>(row.enrichmentJson, {});
+        const authDate = cur.cveOrgPublished ?? cur.nvdPublished ?? null;
+        if (!authDate) continue;
+        const needsFix =
+          !row.cvePublishedAt ||
+          row.cvePublishedAt.slice(0, 10) !== authDate.slice(0, 10) ||
+          row.publishedAt.slice(0, 10) !== authDate.slice(0, 10);
+        if (!needsFix) continue;
+        await db
+          .update(advisories)
+          .set({
+            publishedAt: authDate,
+            cvePublishedAt: authDate,
+            slaDueDate:
+              row.triageStatus === "New"
+                ? computeSlaDueDate(authDate, row.severity as Severity, cfg)
+                : row.slaDueDate,
+            updatedAt: now,
+          })
+          .where(eq(advisories.id, row.id));
       }
       const res: SyncResultSummary = {
         source: "cveorg",

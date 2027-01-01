@@ -147,33 +147,46 @@ export function AskDrawer() {
   return (
     <>
       {/* Quiet bottom-right floating anchor matching dhaafin editorial reference */}
-      {!open && (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="no-print fixed bottom-5 right-5 z-40 inline-flex h-10 items-center gap-2 rounded-md border border-border-strong bg-surface px-4 text-[13px] font-medium text-fg shadow-sm transition-colors duration-150 hover:bg-surface-elevated"
-          aria-label="Open Ask a question drawer"
-        >
-          <img src="/brand/icon-dark.svg" alt="" className="hidden h-4 w-4 dark:block" aria-hidden="true" />
-          <img src="/brand/icon-light.svg" alt="" className="block h-4 w-4 dark:hidden" aria-hidden="true" />
-          <span>Ask a question</span>
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className={`no-print fixed bottom-5 right-5 z-40 inline-flex h-10 items-center gap-2 rounded-md border border-border-strong bg-surface px-4 text-[13px] font-medium text-fg shadow-sm transition-all duration-200 ease-out hover:bg-surface-elevated active:scale-[0.97] ${
+          open
+            ? "pointer-events-none translate-y-2 scale-95 opacity-0"
+            : "pointer-events-auto translate-y-0 scale-100 opacity-100"
+        }`}
+        aria-label="Open Ask a question drawer"
+        tabIndex={open ? -1 : 0}
+      >
+        <img src="/brand/icon-dark.svg" alt="" className="hidden h-4 w-4 dark:block" aria-hidden="true" />
+        <img src="/brand/icon-light.svg" alt="" className="block h-4 w-4 dark:hidden" aria-hidden="true" />
+        <span>Ask a question</span>
+      </button>
 
-      {/* Editorial Right-Side Drawer */}
-      {open && (
-        <div className="no-print fixed inset-0 z-50 flex justify-end">
-          <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
-            onClick={() => setOpen(false)}
-            aria-hidden="true"
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label="Ask CVEPatchRadar"
-            className="relative z-10 flex h-full w-full max-w-[400px] flex-col border-l border-border bg-bg text-fg shadow-2xl"
-          >
+      {/* Editorial Right-Side Drawer — always mounted for smooth GPU slide */}
+      <div
+        className={`no-print fixed inset-0 z-50 flex justify-end transition-opacity duration-300 ease-out ${
+          open
+            ? "pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0"
+        }`}
+        aria-hidden={!open}
+      >
+        <div
+          className={`fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-300 ease-out ${
+            open ? "opacity-100" : "opacity-0"
+          }`}
+          onClick={() => setOpen(false)}
+          aria-hidden="true"
+        />
+        <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ask CVEPatchRadar"
+          className={`relative z-10 flex h-full w-full max-w-[400px] flex-col border-l border-border bg-bg text-fg shadow-2xl will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            open ? "translate-x-0" : "translate-x-full"
+          }`}
+        >
             {/* Header */}
             <header className="flex items-center justify-between gap-3 border-b border-border bg-surface px-5 py-3.5">
               <div className="flex items-center gap-2 min-w-0">
@@ -241,7 +254,7 @@ export function AskDrawer() {
             {/* Conversation Stream */}
             <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
               {turns.map((turn) => (
-                <div key={turn.id} className="space-y-2 border-b border-border-subtle pb-4 last:border-b-0">
+                <div key={turn.id} className="animate-fade-up space-y-2 border-b border-border-subtle pb-4 last:border-b-0">
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className={
@@ -356,8 +369,7 @@ export function AskDrawer() {
               </button>
             </form>
           </aside>
-        </div>
-      )}
+      </div>
     </>
   );
 }

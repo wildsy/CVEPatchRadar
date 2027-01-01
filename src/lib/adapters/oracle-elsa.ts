@@ -65,27 +65,40 @@ export async function fetchOracleElsaAdvisories(
   windowDays: number
 ): Promise<RawFetchedAdvisory[]> {
   const currentYear = new Date().getUTCFullYear();
-  const url = `https://linux.oracle.com/security/oval/com.oracle.elsa-${currentYear}.xml.bz2`;
+  const yearsToTry = [currentYear, currentYear - 1];
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
-  let rawBuf: Buffer;
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "CVEPatchRadar/1.0",
-        Accept: "*/*",
-      },
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`Oracle Linux OVAL (${currentYear}) returned HTTP ${res.status}`);
+  let rawBuf: Buffer | null = null;
+  let lastStatus = 0;
+  for (const year of yearsToTry) {
+    const url = `https://linux.oracle.com/security/oval/com.oracle.elsa-${year}.xml.bz2`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "CVEPatchRadar/1.0",
+          Accept: "*/*",
+        },
+        cache: "no-store",
+      });
+      if (res.status === 404 && year === currentYear) {
+        // Early January rollover: fall back to prior year's OVAL bundle if new year isn't published yet
+        lastStatus = 404;
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`Oracle Linux OVAL (${year}) returned HTTP ${res.status}`);
+      }
+      const ab = await res.arrayBuffer();
+      rawBuf = Buffer.from(ab);
+      break;
+    } finally {
+      clearTimeout(timer);
     }
-    const ab = await res.arrayBuffer();
-    rawBuf = Buffer.from(ab);
-  } finally {
-    clearTimeout(timer);
+  }
+  if (!rawBuf) {
+    throw new Error(`Oracle Linux OVAL (${currentYear}) returned HTTP ${lastStatus || 404}`);
   }
 
   const xml = await decompressBzip2(rawBuf);

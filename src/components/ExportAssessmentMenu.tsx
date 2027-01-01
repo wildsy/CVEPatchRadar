@@ -105,7 +105,7 @@ export function ExportAssessmentMenu({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 z-40 mt-2 w-72 overflow-hidden rounded-xl border border-[#1E3A5F]/40 bg-surface shadow-xl"
+          className="animate-scale-in absolute right-0 z-40 mt-2 w-72 overflow-hidden rounded-xl border border-[#1E3A5F]/40 bg-surface shadow-xl"
         >
           <div className="border-b border-border bg-[#0B192C] px-3.5 py-2.5 text-white">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#93C5FD]">

@@ -15,14 +15,16 @@ async function main() {
     })`
   );
 
-  const results = await runHybridSync({ sources, windowDays });
-  let hadError = false;
-  for (const r of results) {
-    console.log(
-      `  - ${r.source}: ${r.status.toUpperCase()} (${r.itemsFetched} fetched, ${r.itemsUpserted} upserted, ${r.durationMs}ms) — ${r.message}`
-    );
-    if (r.status === "error") hadError = true;
-  }
+  const results = await runHybridSync({
+    sources,
+    windowDays,
+    onProgress: (r) => {
+      console.log(
+        `  - ${r.source}: ${r.status.toUpperCase()} (${r.itemsFetched} fetched, ${r.itemsUpserted} upserted, ${r.durationMs}ms) — ${r.message}`
+      );
+    },
+  });
+  const hadError = results.some((r) => r.status === "error");
 
   await closeDb();
   if (hadError) {

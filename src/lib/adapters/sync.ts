@@ -39,23 +39,42 @@ export interface SyncResultSummary {
   message: string;
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIdx = 0;
+  const count = Math.min(limit, items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (nextIdx < items.length) {
+        const i = nextIdx++;
+        await worker(items[i]);
+      }
+    })
+  );
+}
+
 async function upsertAdvisories(
   rawList: RawFetchedAdvisory[],
   kevMap: Map<string, KevEntry>
 ): Promise<{ upserted: number; newlyAdded: AlertCandidate[] }> {
+  if (rawList.length === 0) return { upserted: 0, newlyAdded: [] };
   const db = await getDb();
   const cfg = await getAppSettings();
   const now = new Date().toISOString();
+
+  // Preload all existing rows ONCE (eliminates ~1,100 sequential WAN SELECTs per sync)
+  const existingAll = await db.select().from(advisories);
+  const existingByExtId = new Map(existingAll.map((row) => [row.externalId, row]));
+
   let upserted = 0;
   const newlyAdded: AlertCandidate[] = [];
 
-  for (const r of rawList) {
-    const existingRows = await db
-      .select()
-      .from(advisories)
-      .where(eq(advisories.externalId, r.externalId))
-      .limit(1);
-    const existing = existingRows[0];
+  await runWithConcurrency(rawList, 5, async (r) => {
+    const existing = existingByExtId.get(r.externalId);
 
     const matchedKev =
       r.cves.map((c) => kevMap.get(c.toUpperCase())).find(Boolean) ?? null;
@@ -248,7 +267,7 @@ async function upsertAdvisories(
       });
       upserted++;
     }
-  }
+  });
   return { upserted, newlyAdded };
 }
 
@@ -269,7 +288,12 @@ async function logSync(result: SyncResultSummary, startedAt: string) {
 export async function runHybridSync(options?: {
   sources?: string[];
   windowDays?: number;
+  onProgress?: (result: SyncResultSummary) => void;
 }): Promise<SyncResultSummary[]> {
+  const emit = (res: SyncResultSummary) => {
+    results.push(res);
+    options?.onProgress?.(res);
+  };
   const cfg = await getAppSettings();
   const windowDays = options?.windowDays ?? cfg.syncWindowDays;
   const targets = new Set(
@@ -306,20 +330,22 @@ export async function runHybridSync(options?: {
       const allRows = await db.select().from(advisories);
       let enriched = 0;
       const now = new Date().toISOString();
+      const kevUpdates: Array<{
+        id: string;
+        dateAdded: string;
+        dueDate: string | null;
+        ransomware: string | null;
+      }> = [];
       for (const row of allRows) {
         const cves = safeJsonParse<string[]>(row.cvesJson, []);
         const hit = cves.map((c) => kevMap.get(c.toUpperCase())).find(Boolean);
         if (hit && !row.isKev) {
-          await db
-            .update(advisories)
-            .set({
-              isKev: true,
-              kevDateAdded: hit.dateAdded,
-              kevDueDate: hit.dueDate,
-              kevRansomware: hit.knownRansomwareCampaignUse ?? null,
-              updatedAt: now,
-            })
-            .where(eq(advisories.id, row.id));
+          kevUpdates.push({
+            id: row.id,
+            dateAdded: hit.dateAdded,
+            dueDate: hit.dueDate,
+            ransomware: hit.knownRansomwareCampaignUse ?? null,
+          });
           alertCandidates.push({
             externalId: row.externalId,
             vendor: row.vendor,
@@ -331,9 +357,21 @@ export async function runHybridSync(options?: {
             isKev: true,
             isNew: true,
           });
-          enriched++;
         }
       }
+      await runWithConcurrency(kevUpdates, 5, async (u) => {
+        await db
+          .update(advisories)
+          .set({
+            isKev: true,
+            kevDateAdded: u.dateAdded,
+            kevDueDate: u.dueDate,
+            kevRansomware: u.ransomware,
+            updatedAt: now,
+          })
+          .where(eq(advisories.id, u.id));
+        enriched++;
+      });
       const res: SyncResultSummary = {
         source: "cisa_kev",
         status: "success",
@@ -344,7 +382,7 @@ export async function runHybridSync(options?: {
           sourceUrl.includes("github") ? "cisagov/kev-data" : "cisa.gov"
         }; flagged ${enriched} advisories.`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -355,7 +393,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "KEV sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -390,7 +428,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Synced ${count} ${isSqlOnly ? "SQL Server" : "MSRC / OOB / SQL Server"} advisories (${windowDays}d window).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const isSqlOnly = targets.has("mssql") && !targets.has("msrc");
@@ -402,7 +440,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "MSRC sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -435,7 +473,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Synced ${count} errata & priority kernel/KEV CVEs from Red Hat API (${windowDays}d window).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -446,7 +484,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "Red Hat sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -467,7 +505,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Synced ${count} ELSA advisories from Oracle Linux OVAL (${windowDays}d window).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
@@ -479,7 +517,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: rawMsg,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -501,7 +539,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Synced ${count} Oracle Security Alerts & Solaris SRU records (${solarisCount} Solaris).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -512,7 +550,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "Oracle CSAF sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -533,7 +571,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Synced ${count} PostgreSQL upstream security advisories (PG 15–18 / EDB).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -544,7 +582,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "PostgreSQL sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -565,7 +603,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Synced ${count} Debian Security Advisories (DSA) (${windowDays}d window).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -576,7 +614,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "Debian sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -594,6 +632,7 @@ export async function runHybridSync(options?: {
       const scoreMap = await fetchEpssScores(allCves);
       let updated = 0;
       const now = new Date().toISOString();
+      const epssUpdates: Array<{ id: string; epss: number; pct: number | null }> = [];
       for (const row of allRows) {
         const cves = safeJsonParse<string[]>(row.cvesJson, []);
         let bestEpss: number | null = null;
@@ -606,17 +645,27 @@ export async function runHybridSync(options?: {
           }
         }
         if (bestEpss !== null) {
-          await db
-            .update(advisories)
-            .set({
-              epssScore: bestEpss,
-              epssPercentile: bestPct,
-              updatedAt: now,
-            })
-            .where(eq(advisories.id, row.id));
-          updated++;
+          const changed =
+            row.epssScore === null ||
+            Math.abs(row.epssScore - bestEpss) > 0.0001 ||
+            row.epssPercentile === null ||
+            Math.abs(row.epssPercentile - (bestPct ?? 0)) > 0.0001;
+          if (changed) {
+            epssUpdates.push({ id: row.id, epss: bestEpss, pct: bestPct });
+          }
         }
       }
+      await runWithConcurrency(epssUpdates, 5, async (u) => {
+        await db
+          .update(advisories)
+          .set({
+            epssScore: u.epss,
+            epssPercentile: u.pct,
+            updatedAt: now,
+          })
+          .where(eq(advisories.id, u.id));
+        updated++;
+      });
       const res: SyncResultSummary = {
         source: "epss",
         status: "success",
@@ -625,7 +674,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Fetched FIRST EPSS scores for ${scoreMap.size} CVEs and updated ${updated} advisories.`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -636,7 +685,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "EPSS sync failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -747,7 +796,7 @@ export async function runHybridSync(options?: {
           hasApiKey ? "API key active" : "public rate limit — set NVD_API_KEY for faster batching"
         }; ${unanalyzed.length} pending analysis).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -758,7 +807,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "NVD enrichment failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -870,7 +919,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Fetched ${map.size} CVE.org CNA records (enriched ${updated} advisories pending NVD analysis or with version/CPE data).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -881,7 +930,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "CVE.org lookup failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -925,7 +974,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -936,7 +985,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "VulDB enrichment failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -966,7 +1015,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: `Generated ${report.cycleLabel} rollup (${report.summary.totalCves} CVEs, ${report.kbs.length} priority KBs).`,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     } catch (err) {
       const res: SyncResultSummary = {
@@ -977,7 +1026,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: err instanceof Error ? err.message : "Patch Tuesday rollup failed",
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }
@@ -1010,7 +1059,7 @@ export async function runHybridSync(options?: {
         durationMs: Date.now() - t0,
         message: digest.reason,
       };
-      results.push(res);
+      emit(res);
       await logSync(res, started);
     }
   }

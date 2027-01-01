@@ -95,6 +95,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     loaded: false,
   });
 
+  // Close mobile drawer on Escape & lock background scroll while open
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [mobileOpen]);
+
   useEffect(() => {
     let active = true;
     fetch("/api/auth/status")
@@ -275,26 +290,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {SidebarContent}
       </aside>
 
-      {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-black/55"
+      {/* Mobile Drawer — always mounted for smooth GPU slide & backdrop fade */}
+      <div
+        className={cn(
+          "fixed inset-0 z-50 flex lg:hidden transition-opacity duration-300 ease-out",
+          mobileOpen
+            ? "pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0"
+        )}
+        aria-hidden={!mobileOpen}
+      >
+        <div
+          className={cn(
+            "fixed inset-0 bg-black/55 backdrop-blur-[2px] transition-opacity duration-300 ease-out",
+            mobileOpen ? "opacity-100" : "opacity-0"
+          )}
+          onClick={() => setMobileOpen(false)}
+        />
+        <aside
+          className={cn(
+            "relative z-10 flex h-full w-64 max-w-[82vw] flex-col border-r border-border bg-surface shadow-2xl will-change-transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            mobileOpen ? "translate-x-0" : "-translate-x-full"
+          )}
+        >
+          <button
+            type="button"
             onClick={() => setMobileOpen(false)}
-          />
-          <aside className="relative z-10 w-64 border-r border-border bg-surface">
-            <button
-              type="button"
-              onClick={() => setMobileOpen(false)}
-              className="absolute right-3 top-3.5 rounded-md p-1 text-fg-muted hover:text-fg"
-              aria-label="Close navigation"
-            >
-              <X className="h-4 w-4" />
-            </button>
-            {SidebarContent}
-          </aside>
-        </div>
-      )}
+            className="absolute right-3 top-3.5 rounded-md p-1.5 text-fg-muted transition-all duration-150 hover:bg-surface-elevated hover:text-fg active:scale-95"
+            aria-label="Close navigation"
+          >
+            <X className="h-4 w-4" />
+          </button>
+          {SidebarContent}
+        </aside>
+      </div>
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -304,7 +333,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="rounded-lg border border-border bg-surface p-1.5 text-fg-muted hover:text-fg lg:hidden"
+              className="rounded-lg border border-border bg-surface p-1.5 text-fg-muted transition-all duration-150 hover:border-border-strong hover:bg-surface-elevated hover:text-fg active:scale-95 lg:hidden"
               aria-label="Open menu"
             >
               <Menu className="h-4 w-4" />
@@ -379,7 +408,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-7 pb-20 lg:px-8 lg:py-9 lg:pb-24">
-          {children}
+          <div key={pathname} className="animate-fade-up">
+            {children}
+          </div>
         </main>
       </div>
 

@@ -63,14 +63,16 @@ export async function fetchRedHatAdvisories(
     .slice(0, 10);
 
   // Pull newest + Critical + Important in parallel so kernel/OpenSSL/OpenSSH CVEs
-  // (like CVE-2026-98432) are NEVER truncated by a small per_page limit!
+  // (like CVE-2026-98432) are NEVER truncated by a small per_page limit.
+  // Red Hat's bulk cve.json includes upstream draft/"Not affected" CVEs with zero
+  // advisories and zero affected_packages; we filter those out strictly below.
   const [recentList, criticalList, importantList] = await Promise.all([
-    fetchJsonSafe<RedHatCveItem[]>(`${REDHAT_API_BASE}?after=${afterDate}&per_page=100`),
+    fetchJsonSafe<RedHatCveItem[]>(`${REDHAT_API_BASE}?after=${afterDate}&per_page=200`),
     fetchJsonSafe<RedHatCveItem[]>(
-      `${REDHAT_API_BASE}?after=${afterDate}&severity=critical&per_page=100`
+      `${REDHAT_API_BASE}?after=${afterDate}&severity=critical&per_page=150`
     ),
     fetchJsonSafe<RedHatCveItem[]>(
-      `${REDHAT_API_BASE}?after=${afterDate}&severity=important&per_page=60`
+      `${REDHAT_API_BASE}?after=${afterDate}&severity=important&per_page=200`
     ),
   ]);
 
@@ -86,10 +88,16 @@ export async function fetchRedHatAdvisories(
   for (const item of combined) {
     const cve = item.CVE?.trim().toUpperCase();
     if (!cve) continue;
+    const advisoriesList = (item.advisories ?? []).filter(Boolean);
+    const allPkgs = (item.affected_packages ?? []).filter(Boolean);
+    // Skip upstream/draft/Not-affected CVEs with NO Red Hat errata and NO affected packages.
+    // Priority CVEs (CISA KEV + ELSA kernel) are still checked via the detail endpoint below.
+    if (advisoriesList.length === 0 && allPkgs.length === 0) continue;
+
     seenCves.add(cve);
     const primaryAdvisory =
-      item.advisories?.find((a) => a.startsWith("RHSA")) ??
-      item.advisories?.[0] ??
+      advisoriesList.find((a) => a.startsWith("RHSA")) ??
+      advisoriesList[0] ??
       null;
     const externalId = primaryAdvisory || `RH-${cve}`;
     const cvssRaw = item.cvss3_score ?? item.cvss_score;
@@ -99,8 +107,17 @@ export async function fetchRedHatAdvisories(
       Number.isNaN(cvss ?? NaN) ? null : cvss
     );
     const desc = (item.bugzilla_description ?? cve).trim();
-    const pkgs = (item.affected_packages ?? []).slice(0, 12);
-    const isKernel = `${desc} ${pkgs.join(" ")}`.toLowerCase().includes("kernel");
+    const pkgs = allPkgs.slice(0, 12);
+    const pkgText = allPkgs.join(" ").toLowerCase();
+    const isKernel = `${desc} ${pkgText}`.toLowerCase().includes("kernel");
+    const inferredProducts = new Set<string>();
+    if (/\.el10\b|rhel10/.test(pkgText)) inferredProducts.add("Red Hat Enterprise Linux 10");
+    if (/\.el9\b|rhel9/.test(pkgText)) inferredProducts.add("Red Hat Enterprise Linux 9");
+    if (/\.el8\b|rhel8/.test(pkgText)) inferredProducts.add("Red Hat Enterprise Linux 8");
+    if (/\.el7\b|rhel7/.test(pkgText)) inferredProducts.add("Red Hat Enterprise Linux 7");
+    if (inferredProducts.size === 0) {
+      inferredProducts.add(primaryAdvisory ? "Red Hat Product / Errata" : "Red Hat (see advisory)");
+    }
 
     const existing = byId.get(externalId);
     if (!existing) {
@@ -114,7 +131,7 @@ export async function fetchRedHatAdvisories(
         severity,
         cvssScore: cvss !== null && !Number.isNaN(cvss) ? cvss : null,
         cves: [cve],
-        affectedProducts: ["Red Hat Enterprise Linux"],
+        affectedProducts: Array.from(inferredProducts),
         affectedPackages: pkgs,
         remediations: [],
         kbId: primaryAdvisory,
@@ -172,11 +189,13 @@ export async function fetchRedHatAdvisories(
     // Group RHEL affected releases into clean per-product RHSA remediations
     const remMap = new Map<string, ProductRemediation>();
     const products = new Set<string>();
+    const allReleaseProducts = new Set<string>();
     const packages = new Set<string>();
     for (const rel of releases) {
       const prod = rel.product_name ?? "Red Hat Enterprise Linux";
       const adv = rel.advisory ?? "";
       const pkg = rel.package ?? "";
+      allReleaseProducts.add(prod);
       if (prod.toLowerCase().includes("red hat enterprise linux") || prod.toLowerCase().includes("rhel")) {
         products.add(prod);
       }
@@ -222,7 +241,7 @@ export async function fetchRedHatAdvisories(
       affectedProducts:
         products.size > 0
           ? Array.from(products).slice(0, 10)
-          : ["Red Hat Enterprise Linux"],
+          : Array.from(allReleaseProducts).slice(0, 10),
       affectedPackages: Array.from(packages).slice(0, 12),
       remediations: rhelRems,
       kbId: primaryAdv,

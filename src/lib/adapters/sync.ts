@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNull, like } from "drizzle-orm";
 import { getDb, getAppSettings } from "@/db";
-import { advisories, syncLogs } from "@/db/schema";
+import { advisories, advisoryAssets, advisoryNotes, syncLogs } from "@/db/schema";
 import {
   computeSlaDueDate,
   safeJsonParse,
@@ -465,13 +465,54 @@ export async function runHybridSync(options?: {
       const items = await fetchRedHatAdvisories(windowDays, { priorityCves });
       const { upserted: count, newlyAdded } = await upsertAdvisories(items, kevMap);
       alertCandidates.push(...newlyAdded);
+
+      // Prune stale synthetic RH-CVE-* rows that came from Red Hat's bulk draft/"Not affected"
+      // feed (no RHSA/advisory, no affected packages, no remediations, untouched New status,
+      // and no notes/linked assets). Real RHEL advisories and cross-enriched KEV/kernel CVEs
+      // (with affected_release/remediations) are preserved.
+      let pruned = 0;
+      const candidateEmpty = await db
+        .select({ id: advisories.id })
+        .from(advisories)
+        .where(
+          and(
+            eq(advisories.vendor, "redhat"),
+            like(advisories.externalId, "RH-CVE-%"),
+            isNull(advisories.kbId),
+            eq(advisories.affectedPackagesJson, "[]"),
+            eq(advisories.remediationsJson, "[]"),
+            eq(advisories.triageStatus, "New")
+          )
+        );
+      if (candidateEmpty.length > 0) {
+        const candIds = candidateEmpty.map((r) => r.id);
+        const [noted, linked] = await Promise.all([
+          db
+            .select({ id: advisoryNotes.advisoryId })
+            .from(advisoryNotes)
+            .where(inArray(advisoryNotes.advisoryId, candIds)),
+          db
+            .select({ id: advisoryAssets.advisoryId })
+            .from(advisoryAssets)
+            .where(inArray(advisoryAssets.advisoryId, candIds)),
+        ]);
+        const protectedIds = new Set([...noted.map((n) => n.id), ...linked.map((l) => l.id)]);
+        const toDelete = candIds.filter((id) => !protectedIds.has(id));
+        if (toDelete.length > 0) {
+          await db.delete(advisories).where(inArray(advisories.id, toDelete));
+          pruned = toDelete.length;
+        }
+      }
+
       const res: SyncResultSummary = {
         source: "redhat",
         status: "success",
         itemsFetched: items.length,
         itemsUpserted: count,
         durationMs: Date.now() - t0,
-        message: `Synced ${count} errata & priority kernel/KEV CVEs from Red Hat API (${windowDays}d window).`,
+        message: `Synced ${count} verified Red Hat errata & affected CVEs (${windowDays}d window${
+          pruned > 0 ? `; pruned ${pruned} un-affected/draft RH-CVE entries` : ""
+        }).`,
       };
       emit(res);
       await logSync(res, started);

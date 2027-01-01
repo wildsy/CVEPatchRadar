@@ -75,15 +75,36 @@ export function decryptWebhookUrl(payload: string | null | undefined): string | 
   }
 }
 
+/** Extracts Telegram chat_id and optional Forum/Topic message_thread_id from query params. */
+export function parseTelegramTarget(rawUrl: string): {
+  chatId: string;
+  messageThreadId: number | null;
+} {
+  try {
+    const u = new URL(rawUrl.trim());
+    const chatId = u.searchParams.get("chat_id")?.trim() || "";
+    const rawThread = u.searchParams.get("message_thread_id")?.trim() || "";
+    const messageThreadId = /^\d+$/.test(rawThread) && Number(rawThread) > 0
+      ? Number(rawThread)
+      : null;
+    return { chatId, messageThreadId };
+  } catch {
+    return { chatId: "", messageThreadId: null };
+  }
+}
+
 /** Masks the secret portion of a webhook URL while preserving host/prefix for identification. */
 export function maskWebhookUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl.trim());
     const lower = rawUrl.toLowerCase();
     if (lower.includes("api.telegram.org/bot")) {
-      const chatId = u.searchParams.get("chat_id") || "";
+      const { chatId, messageThreadId } = parseTelegramTarget(rawUrl);
       const chatTail = chatId.length >= 6 ? chatId.slice(-4) : "";
-      const chatSuffix = chatId ? `?chat_id=••••${chatTail}` : "";
+      const params: string[] = [];
+      if (chatId) params.push(`chat_id=••••${chatTail}`);
+      if (messageThreadId !== null) params.push(`thread=${messageThreadId}`);
+      const chatSuffix = params.length > 0 ? `?${params.join("&")}` : "";
       return `${u.origin}/bot••••••/sendMessage${chatSuffix}`;
     }
     const segs = u.pathname.split("/").filter(Boolean);
@@ -363,14 +384,9 @@ function buildPayload(
   const bodyText = [title, ...lines].join("\n").slice(0, 1900);
   switch (type) {
     case "telegram": {
-      let chatId = "";
-      if (rawUrl) {
-        try {
-          chatId = new URL(rawUrl).searchParams.get("chat_id")?.trim() || "";
-        } catch {
-          chatId = "";
-        }
-      }
+      const { chatId, messageThreadId } = rawUrl
+        ? parseTelegramTarget(rawUrl)
+        : { chatId: "", messageThreadId: null };
       const htmlLines = lines.map((line) =>
         escapeHtml(line).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
       );
@@ -379,6 +395,7 @@ function buildPayload(
         .slice(0, 3900);
       return {
         chat_id: chatId,
+        ...(messageThreadId !== null ? { message_thread_id: messageThreadId } : {}),
         text: htmlBody,
         parse_mode: "HTML",
         disable_web_page_preview: true,

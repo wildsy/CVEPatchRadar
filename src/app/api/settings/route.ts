@@ -82,12 +82,20 @@ async function validateWebhookUrl(rawUrl: string, typePref?: string) {
   const isTelegram =
     typePref === "telegram" || check.url.toLowerCase().includes("api.telegram.org/bot");
   if (isTelegram) {
-    const chatId = new URL(check.url).searchParams.get("chat_id")?.trim();
+    const params = new URL(check.url).searchParams;
+    const chatId = params.get("chat_id")?.trim();
     if (!chatId) {
       return {
         ok: false as const,
         error:
-          "Telegram URL must include ?chat_id=<YOUR_CHAT_ID> (example: https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=123456789).",
+          "Telegram URL must include ?chat_id=<YOUR_CHAT_ID> (optional: &message_thread_id=<THREAD_ID>). Example: https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=123456789&message_thread_id=12345.",
+      };
+    }
+    const rawThread = params.get("message_thread_id")?.trim();
+    if (rawThread && (!/^\d+$/.test(rawThread) || Number(rawThread) <= 0)) {
+      return {
+        ok: false as const,
+        error: "Telegram message_thread_id must be a positive integer.",
       };
     }
   }

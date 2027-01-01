@@ -630,7 +630,11 @@ export default function SettingsPage() {
                     type={showWebhookInput ? "url" : "password"}
                     value={newWebhookUrl}
                     onChange={(e) => setNewWebhookUrl(e.target.value)}
-                    placeholder="https://discord.com/api/webhooks/..."
+                    placeholder={
+                      newWebhookType === "telegram"
+                        ? "https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>&message_thread_id=<THREAD_ID>"
+                        : "https://discord.com/api/webhooks/..."
+                    }
                     autoComplete="off"
                     spellCheck={false}
                     className="input-field pr-9 font-mono text-[11px]"
